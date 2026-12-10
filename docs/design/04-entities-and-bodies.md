@@ -542,3 +542,12 @@ EntityStudio 58-3b review（两个只读 opus 并行）里原生扫掠的一高�
 - 原因：玩家的推在它自己的客户端算（§11.2 #2），对着的是**运动学**副本；Box3D 里不模拟的刚体质心 = 原点 ⇒ `body.worldCenter()` 给的是灯杆脚底（关节转轴），推的作用点被夹到那个高度，没有力臂；有效质量又按服务端真质心（1.38 m 高）到脚底的力臂算成 4 kg（应约 20 kg）。服务端 180 次推全收下、没有丢弃。
 - 修：作用点的质心改用质量数据（`Mover.massCenter`：`massOf` 填的 `massData` 按刚体当前位姿换算；副本的是服务端的 `serverMass`），不用 `worldCenter`。服务端的动态刚体两者相同，行为不变。
 - 结果：真玩家撞灯杆约 1 秒推到 55–60°、留在 54°；箱子照旧按设计穿过质心平移、不倾斜。JUnit、GameTest 107、MP 3/3；EntityStudio uitest `es_physics_props` 加了「原版玩家走过去，灯杆弯了并保持」。
+
+## 23. 每个物理步的监听（2026-12-10，为 EntityStudio doc 80 载具）
+
+- 需要：Box3D 每步结束把力和扭矩清零（`solver.c:754-756`），一个 tick 3 步；在 `beforeSteps` 里加的力只作用第一步。车的悬挂和轮胎要每步加力（UE 的车在物理线程每步之前施加），重算时也要。
+- 做法：`TickListener` 加默认方法 `beforeStep(physics, step, timeStep)` / `afterStep(...)`。
+  - `step()` 每步在实体重量之后、`world.step` 之前调 `beforeStep`；在 `entities.afterStep()` 之后调 `afterStep`。
+  - 重算用的 `stepWorld()` 也调，所以重跑的 tick 会把力重新加一遍。
+  - 在步进的那个线程上调；步与步之间世界不在步进，可以查询。抛异常的监听照旧摘掉。
+- 测试：GameTest `aForceGivenBeforeEachStepActsForTheWholeTick`（每步顶住重力的球不动，每 tick 只加一次的球会掉；先后顺序和步号、步长），`aForceGivenBeforeEachStepIsGivenAgainInARunAgain`（重算后落点和第一次一样；对照组：不推的落点差 1 格以上）。GameTest 112/112，JUnit 绿。

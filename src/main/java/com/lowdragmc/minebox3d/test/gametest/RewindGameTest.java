@@ -156,6 +156,44 @@ public final class RewindGameTest {
         helper.succeed();
     }
 
+    /**
+     * A force given before each step ({@link LevelPhysics.TickListener#beforeStep}) is given again when the tick is run
+     * again: the run again ends where the first did, which it would not without it (a stage without the force ends
+     * elsewhere).
+     */
+    @GameTest(template = "empty", batch = "minebox3d_rewind", timeoutTicks = 100)
+    @PrefixGameTestTemplate(false)
+    public static void aForceGivenBeforeEachStepIsGivenAgainInARunAgain(GameTestHelper helper) {
+        try (Stage pushed = new Stage(helper);
+                Stage unpushed = new Stage(helper)) {
+            Body slider = pushed.crates.get(3);
+            int[] steps = new int[1];
+            pushed.physics.addTickListener(new LevelPhysics.TickListener() {
+                @Override
+                public void beforeStep(LevelPhysics physics, int step, float timeStep) {
+                    steps[0]++;
+                    slider.applyForceToCenter(slider.mass() * 20, 0, 0);
+                }
+            });
+            pushed.physics.rewind().watch("test", () -> pushed.centre);
+            pushed.ticks(helper, 30);
+            unpushed.ticks(helper, 30);
+            Vector3d first = slider.position(new Vector3d());
+            double byTheForce = first.distance(unpushed.crates.get(3).position(new Vector3d()));
+            helper.assertTrue(byTheForce > 1, "the force moves it: " + byTheForce + " from where it goes unpushed");
+            int stepsFirst = steps[0];
+            long now = pushed.physics.ticks();
+            helper.assertTrue(pushed.physics.rewind().resimulate(now - 9), "run again");
+            int perTick = pushed.physics.settings().stepsPerTick();
+            helper.assertTrue(
+                    steps[0] - stepsFirst == 10 * perTick,
+                    "given before each step run again: " + (steps[0] - stepsFirst));
+            double off = first.distance(slider.position(new Vector3d()));
+            helper.assertTrue(off < 0.01, "where the first run left it: " + off + " off");
+        }
+        helper.succeed();
+    }
+
     /** Run again to further off than Unreal smooths (250 cm), a body is drawn where it is at once. */
     @GameTest(template = "empty", batch = "minebox3d_rewind", timeoutTicks = 100)
     @PrefixGameTestTemplate(false)

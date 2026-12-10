@@ -18,6 +18,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.function.Consumer;
 import net.minecraft.world.level.Level;
 import org.jetbrains.annotations.ApiStatus;
 import org.jetbrains.annotations.Nullable;
@@ -67,7 +68,8 @@ public final class LevelPhysics implements AutoCloseable {
     /**
      * Something that runs with this physics' {@link #tick()}, on the level's thread: told once the tick has read the
      * level and before its steps, and after them — what a mod's own bodies need on either side of a step, as Unreal's
-     * components tick before and after physics. Not told on a tick that does not step ({@code /tick freeze}).
+     * components tick before and after physics — and on either side of each step. Not told on a tick that does not
+     * step ({@code /tick freeze}).
      */
     public interface TickListener {
 
@@ -76,6 +78,21 @@ public final class LevelPhysics implements AutoCloseable {
 
         /** The steps taken; what stands on the bodies not yet carried, nothing sent yet. */
         default void afterSteps(LevelPhysics physics) {}
+
+        /**
+         * Before each of a tick's {@link Settings#stepsPerTick()} steps, a past tick's simulated again
+         * ({@link LevelRewind}) as well: where a force that acts for a whole tick goes, since Box3D clears every body's
+         * forces at the end of each step — a vehicle's suspension and tyres, as Unreal's vehicles apply theirs from
+         * its physics thread before each step. The world is not stepping, so it may be queried; on the thread that
+         * steps.
+         *
+         * @param step     which of the tick's steps, from 0
+         * @param timeStep that step's time, in seconds
+         */
+        default void beforeStep(LevelPhysics physics, int step, float timeStep) {}
+
+        /** That step taken. */
+        default void afterStep(LevelPhysics physics, int step, float timeStep) {}
 
         /**
          * A past tick simulated again ({@link LevelRewind}), before its steps: what moves a body of the listener's in a
@@ -291,13 +308,27 @@ public final class LevelPhysics implements AutoCloseable {
      * on: a mod's mistake stops its own part, not the level's physics.
      */
     private void tell(boolean before) {
+        tellEach(before ? listener -> listener.beforeSteps(this) : listener -> listener.afterSteps(this));
+    }
+
+    private void tellStep(boolean before, int step, float timeStep) {
+        tellEach(
+                before
+                        ? listener -> listener.beforeStep(this, step, timeStep)
+                        : listener -> listener.afterStep(this, step, timeStep));
+    }
+
+    void tellResim(boolean before, long tick) {
+        tellEach(
+                before
+                        ? listener -> listener.beforeResimTick(this, tick)
+                        : listener -> listener.afterResimTick(this, tick));
+    }
+
+    private void tellEach(Consumer<TickListener> call) {
         for (TickListener listener : listeners) {
             try {
-                if (before) {
-                    listener.beforeSteps(this);
-                } else {
-                    listener.afterSteps(this);
-                }
+                call.accept(listener);
             } catch (RuntimeException e) {
                 listeners.remove(listener);
                 MineBox3D.LOGGER.error(
@@ -368,46 +399,34 @@ public final class LevelPhysics implements AutoCloseable {
         }
     }
 
-    /** The steps of one tick and nothing else: a past tick simulated again ({@link LevelRewind}) moves no entity. */
+    /**
+     * The steps of one tick and the listeners' forces for each ({@link TickListener#beforeStep}), nothing else: a past
+     * tick simulated again ({@link LevelRewind}) moves no entity.
+     */
     void stepWorld() {
         float timeStep = 1f / (20f * settings.stepsPerTick);
         for (int i = 0; i < settings.stepsPerTick; i++) {
+            tellStep(true, i, timeStep);
             world.step(timeStep, settings.subSteps);
-        }
-    }
-
-    void tellResim(boolean before, long tick) {
-        for (TickListener listener : listeners) {
-            try {
-                if (before) {
-                    listener.beforeResimTick(this, tick);
-                } else {
-                    listener.afterResimTick(this, tick);
-                }
-            } catch (RuntimeException e) {
-                listeners.remove(listener);
-                MineBox3D.LOGGER.error(
-                        "a tick listener of the physics of {} failed and was taken off: {}",
-                        level.dimension().location(),
-                        listener,
-                        e);
-            }
+            tellStep(false, i, timeStep);
         }
     }
 
     /**
      * The half of a tick that only steps: {@link Settings#stepsPerTick()} steps of a tick's time. Before each, the
-     * weights of entities standing on bodies ({@link EntityProxies#beforeStep()}); after each, which bodies ran into
-     * entities ({@link EntityProxies#afterStep()}); after them all, those collisions settled
-     * ({@link EntityProxies#afterSteps()}) — the entities pushed there on the level's thread, at the next
-     * {@link #prepare()} if stepped on another.
+     * weights of entities standing on bodies ({@link EntityProxies#beforeStep()}) and the listeners'
+     * ({@link TickListener#beforeStep}); after each, which bodies ran into entities ({@link EntityProxies#afterStep()})
+     * and the listeners; after them all, those collisions settled ({@link EntityProxies#afterSteps()}) — the entities
+     * pushed there on the level's thread, at the next {@link #prepare()} if stepped on another.
      */
     public void step() {
         float timeStep = 1f / (20f * settings.stepsPerTick);
         for (int i = 0; i < settings.stepsPerTick; i++) {
             entities.beforeStep();
+            tellStep(true, i, timeStep);
             world.step(timeStep, settings.subSteps);
             entities.afterStep();
+            tellStep(false, i, timeStep);
         }
         entities.afterSteps();
     }
