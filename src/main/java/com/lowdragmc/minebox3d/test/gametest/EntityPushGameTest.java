@@ -389,6 +389,56 @@ public final class EntityPushGameTest {
     }
 
     /**
+     * A body of two boxes made over a stand, one box in front of the other: let out of the back one, it brings the
+     * front one onto the stand's other side. Held between the two, the impulses Box3D gives it each way cancel: the
+     * body takes back no more than that, and the stand is pushed no harder.
+     */
+    @GameTest(template = "empty", batch = "minebox3d_push_wedged", timeoutTicks = 1200)
+    @PrefixGameTestTemplate(false)
+    public static void aStandCaughtBetweenTwoBoxesOfABodyFlingsNeither(GameTestHelper helper) {
+        area(helper, 10, 10);
+        ArmorStand stand = target(helper, 4.5, 3.8);
+        Body[] body = new Body[1];
+        float[] fastest = new float[1];
+        helper.onEachTick(() -> {
+            if (body[0] != null && body[0].isValid()) {
+                float speed = body[0].linearVelocity(new Vector3f()).length();
+                fastest[0] = Math.max(fastest[0], speed);
+            }
+        });
+        helper.startSequence()
+                .thenWaitUntil(() -> helper.assertTrue(ticking(helper, stand), "the stand ticks"))
+                .thenExecute(() -> {
+                    // the back box swallows the stand 0.55 into its front face, the front one 0.05 short of the stand,
+                    // the body sliding towards it
+                    Vec3 at = helper.absoluteVec(new Vec3(4.5, 0, 4.5));
+                    body[0] = physics(helper)
+                            .createBody(new BodyDef()
+                                    .type(BodyType.DYNAMIC)
+                                    .position(at.x, at.y, at.z)
+                                    .linearVelocity(0, 0, 1));
+                    ShapeDef shape = new ShapeDef().density(500).friction(0);
+                    body[0].createShape(shape, Geometry.Box.of(1.0f, 0.3f, 1.0f, 0, 0.3f, 0));
+                    body[0].createShape(shape, Geometry.Box.of(0.9f, 0.2f, 0.25f, 0, 0.2f, -1.25f));
+                })
+                .thenExecuteAfter(30, () -> {
+                    // Box3D lets a body out of what it overlaps at a few m/s, spinning it as its shapes come out one
+                    // after the other (up to 5 seen); flung, it went at hundreds
+                    helper.assertTrue(fastest[0] < 8, "the body was never flung: " + fastest[0] + " m/s at most");
+                    // pushed, the first and the last
+                    EntityPushedByBodyEvent first = FIRST.get(stand), last = EVENTS.get(stand);
+                    Vec3 firstPush = first == null ? Vec3.ZERO : first.getVelocityChange();
+                    Vec3 lastPush = last == null ? Vec3.ZERO : last.getVelocityChange();
+                    helper.assertTrue(
+                            firstPush.length() < 8 && lastPush.length() < 8,
+                            "nor the stand: " + firstPush + ", " + lastPush);
+                    body[0].destroy();
+                    stand.discard();
+                    done(helper, 10, 10);
+                });
+    }
+
+    /**
      * A private physics (a mod's own simulation) reads the level's entities but does not push them unless its maker
      * turns it on (doc 04 §9.3): two of them side by side, as made and turned on, each with iron sliding at a stand.
      */

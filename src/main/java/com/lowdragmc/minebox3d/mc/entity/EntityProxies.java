@@ -482,8 +482,8 @@ public final class EntityProxies implements AutoCloseable {
     /**
      * After every step, holding the world (any thread): which bodies ran into which entities this step — how fast,
      * along which normal, and the impulse Box3D stopped them with, point by point (on the server, with
-     * {@link Settings#pushEntities}). A pair's points are taken together along the point that came together fastest;
-     * a pair met in several steps of a tick keeps its fastest. Settled once a tick by {@link #afterSteps()}. On either
+     * {@link Settings#pushEntities}). A pair's points are taken together, their impulses added as vectors, at the
+     * fastest of the points pushing that way; a pair met in several steps of a tick keeps its fastest. Settled once a tick by {@link #afterSteps()}. On either
      * side, whether a force-capped proxy still touches one.
      */
     public void afterStep() {
@@ -546,25 +546,40 @@ public final class EntityProxies implements AutoCloseable {
     }
 
     private void observe(Proxy proxy, Body other, int first, int count) {
-        // the pair's points: the fastest one's normal and approach, the step's whole impulse
-        int fastest = first;
-        float impulse = 0;
+        // the pair's points: the step's whole impulse, as a vector. ⚠️ Not their sizes added up: a body of several
+        // shapes can hold an entity between two of them, and what Box3D pushes it with each way cancels out — added
+        // up, it is given back to the body all one way and flings it (doc 04 §24)
+        float jx = 0, jy = 0, jz = 0;
         for (int j = first; j < count; j++) {
             if (otherBody(j) == other) {
-                impulse += contacts.totalNormalImpulse(j);
-                if (contacts.normalVelocity(j) < contacts.normalVelocity(fastest)) {
-                    fastest = j;
-                }
+                float p = contacts.totalNormalImpulse(j);
+                contacts.normal(j, normal);
+                jx += p * normal.x;
+                jy += p * normal.y;
+                jz += p * normal.z;
             }
         }
+        float impulse = (float) Math.sqrt(jx * jx + jy * jy + jz * jz);
         if (!(impulse > 0)) {
             return; // close enough to count as touching, not touching: Box3D did not push
         }
         if (other == EntityBases.baseOf(proxy.entity)) {
             return; // the body it stands on carries it (EntityBases), and its proxy goes along
         }
-        // the normal points from the body into the entity: the way the entity is pushed
-        contacts.normal(fastest, normal);
+        // the normal points from the body into the entity: the way the entity is pushed. The approach is the fastest
+        // point's that pushes that way
+        normal.set(jx / impulse, jy / impulse, jz / impulse);
+        int fastest = -1;
+        for (int j = first; j < count; j++) {
+            if (otherBody(j) == other
+                    && contacts.normal(j, anchor).dot(normal) > 0
+                    && (fastest < 0 || contacts.normalVelocity(j) < contacts.normalVelocity(fastest))) {
+                fastest = j;
+            }
+        }
+        if (fastest < 0) {
+            return; // only in rounding: the sum leans along at least one of its parts
+        }
         if (proxy.supported && normal.y < -0.5f) {
             return; // pressing it into what it stands on: it cannot give
         }
@@ -606,17 +621,15 @@ public final class EntityProxies implements AutoCloseable {
         hit.approach = approach;
         hit.impulse = impulse * scale;
         hit.normal.set(normal);
-        // where Box3D pushed the body, and how hard, to give its share back at the same points: no spin it did not have
+        // where Box3D pushed the body, which way and how hard, to give its share back at the same points along the
+        // same normals: no spin it did not have, and what cancelled out still cancels
         proxy.body.worldCenter(center);
         hit.points = 0;
         for (int j = first; j < count; j++) {
             if (otherBody(j) == other) {
                 contacts.anchor(j, anchor);
-                hit.add(
-                        center.x + anchor.x,
-                        center.y + anchor.y,
-                        center.z + anchor.z,
-                        contacts.totalNormalImpulse(j) * scale);
+                double x = center.x + anchor.x, y = center.y + anchor.y, z = center.z + anchor.z;
+                hit.add(x, y, z, contacts.normal(j, anchor), contacts.totalNormalImpulse(j) * scale);
             }
         }
     }
@@ -625,8 +638,9 @@ public final class EntityProxies implements AutoCloseable {
      * Box3D stopped the body against the proxy with impulse {@code P}, as against a wall, at a relative speed
      * {@code v}: the body's mass there, rotation included, is {@code m = P / v}. Against an entity of mass {@code M}
      * the collision would have moved both on together: the entity by {@code P / (m + M)}, and the body would have kept
-     * {@code m / (m + M)} of {@code P} — given back at the points Box3D took it at. Nothing is given back that Box3D
-     * did not take.
+     * {@code m / (m + M)} of {@code P} — given back at the points Box3D took it at, each along its own normal. Nothing
+     * is given back that Box3D did not take. {@code P} is the points' impulses added as vectors: held between two of
+     * the body's shapes, the entity is pushed by what does not cancel out.
      */
     private void settle(Proxy proxy, Hit hit) {
         Body other = hit.body;
@@ -657,7 +671,12 @@ public final class EntityProxies implements AutoCloseable {
         for (int i = 0; i < hit.points; i++) {
             float back = hit.pointImpulses[i] * bodyShare;
             other.applyLinearImpulse(
-                    back * n.x, back * n.y, back * n.z, hit.pointXs[i], hit.pointYs[i], hit.pointZs[i]);
+                    back * hit.pointNormals[3 * i],
+                    back * hit.pointNormals[3 * i + 1],
+                    back * hit.pointNormals[3 * i + 2],
+                    hit.pointXs[i],
+                    hit.pointYs[i],
+                    hit.pointZs[i]);
         }
     }
 
@@ -666,7 +685,10 @@ public final class EntityProxies implements AutoCloseable {
         return EntityAuthority.clientMoves(entity);
     }
 
-    /** A body that ran into an entity in this tick's steps, at its fastest: its normal, speed, impulse per point. */
+    /**
+     * A body that ran into an entity in this tick's steps, at its fastest: the way its impulse pushes the entity, its
+     * speed, and per point the impulse and normal.
+     */
     private static final class Hit {
         final Body body;
         final Vector3f normal = new Vector3f();
@@ -674,22 +696,28 @@ public final class EntityProxies implements AutoCloseable {
         int points;
         double[] pointXs = new double[4], pointYs = new double[4], pointZs = new double[4];
         float[] pointImpulses = new float[4];
+        /** three floats a point */
+        float[] pointNormals = new float[12];
 
         Hit(Body body) {
             this.body = body;
         }
 
-        void add(double x, double y, double z, float impulse) {
+        void add(double x, double y, double z, Vector3f normal, float impulse) {
             if (points == pointXs.length) {
                 pointXs = Arrays.copyOf(pointXs, 2 * points);
                 pointYs = Arrays.copyOf(pointYs, 2 * points);
                 pointZs = Arrays.copyOf(pointZs, 2 * points);
                 pointImpulses = Arrays.copyOf(pointImpulses, 2 * points);
+                pointNormals = Arrays.copyOf(pointNormals, 6 * points);
             }
             pointXs[points] = x;
             pointYs[points] = y;
             pointZs[points] = z;
             pointImpulses[points] = impulse;
+            pointNormals[3 * points] = normal.x;
+            pointNormals[3 * points + 1] = normal.y;
+            pointNormals[3 * points + 2] = normal.z;
             points++;
         }
     }
