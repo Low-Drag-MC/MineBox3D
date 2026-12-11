@@ -48,6 +48,7 @@
 | fork 提交 | 文件 | 问题 | 怎么发现的 | 上游状态 |
 |---|---|---|---|---|
 | `26e8f1c`（合并） | `src/physics_world.c` `b3World_CastRay_Static` | 上游新加的静态射线查询把 `RayCastCallback` 当射线回调传、按位置初始化上下文；我们的 `RayCastCallback`（`a2bbdf0`）收的是「一个点的盒子」、上下文末尾多一个 `translation` ⇒ 平移量是 0，永远打不中。修法：给它一个射线签名的转接回调、上下文填上平移量 | 编译警告 C4113 | 只是我们和上游的接缝，不报 |
+| `531325f` | `src/mesh_contact.c` `b3RefreshCache`；`src/voxel.c` `b3InvalidateSectionContacts`；`test/test_determinism.c` 的两个金值 | 网格接触挑三角形用的查询框：上游拿形状的 float 世界包围盒（向外取整），再用降成 float 的网格变换转进网格坐标。网格位置是四舍五入、偏差最多半个 float 步长（一千万格外半格、两千五百万格外一格），比余量 0.07 大 ⇒ 小的薄面片整个漏掉，漏了以后物体只要还在框里就不再重挑，直接穿过去。另一个洞同源：框存在世界坐标里，网格自己挪了（运动学网格从静止的物体下面滑走）框不知道，还用旧三角形。修法：用窄相本来就有的双精度相对变换 `b3InvMulWorldTransforms( xfA, xfB )` 在网格坐标里算形状包围盒（加推测距离，和世界包围盒一样的范围），框存网格坐标。体素的失效检查跟着改成比段内坐标（段刚体就在段原点、不转，段坐标 = 刚体坐标）。体素本身原来不受影响（段原点是 16 的倍数，float 精确）。候选集合变了 ⇒ 上游的 ragdoll / mesh drop 两个确定性金值（单、双精度各两个）换成我们的，各线程数照旧一致 | ES doc 81 §6.6：静态网格碰撞体的薄面片在 GameTest 的远坐标上接不住布娃娃（3 次 3 红）；`MeshContactCacheTest`：不修时 24 处里 14 处掉下去（一千万 / 两千五百万 / 两千九百万格）、地板从静止的箱子下面滑走 3 格时箱子掉下去 | 未报（可以报） |
 | `b7df9c7` | `src/mesh_contact.c`（凸包的 snap） | 上游 `38f2ae1` 的 snap 把凸包面接触改成三角形的面接触。三角形只到格子边、刚体侧面正好贴着格子边时，凸包从侧面碰到三角形，snap 量的是凸包另一侧，深到整个刚体宽：12 格宽的板子落在楼梯上被几十万的冲量横着推（同样的三角形做成 mesh 也一样）。修法（只对体素）：snap 出来的接触点在面后面的，必须在地形实心里 | `VoxelDetailTest.aBoxOnStairsIsHeldUpUnderAllFourCornersUpToAWholeSection`；同几何的 mesh 对照 | mesh 那边是上游的行为，可以报 |
 
 ### 3.2 我们的新功能
@@ -128,3 +129,13 @@
 - 构建顺带修的：`test` 任务没把 native 库当输入，只改 C 时测试被当成最新的、或者从构建缓存直接拿上次的结果，根本没跑。
 - 2026-11-26 审查后补的（体素，`6147853` `b34eb23` `34f7021`，测试 `2803e4b`）：`b3VoxelSolidAt` 先看点在不在 `b3VoxelCellAt` 够得着的 27 段里（snap 的实心过滤会拿面后很深的点来问，原来越界读；NaN 也挡掉）；边对面「墙」改成沿整条边看，有一段立起来就算凹边（原来只看中点，墙只占边的一小段时当成往下掉）；探测距离 1e-3 → 1e-4（更薄的盒子原来全判成掉落），没有实心卦限的顶点不接受任何法线；改格子时的失效也看接触缓存的查询范围（形状缩小后原来漏掉）。fork 自己的单元测试 `test/test_voxel.c`（`VoxelTest`）。
 - 已知没修：静态查询（`b3World_*_Static`）还在 float 世界坐标里走树（桥不用）；录制期间新建的段不进快照（桥不暴露录制）。
+
+### 4.3 2026-12-11：上游 `905a3b5` → `c49bcc6`（fork 合并提交 `ee4fd81`，之后 `531325f`；合并前的头打了标签 `minebox3d-before-sync-2026-12-11`）
+
+- 来由：用户（EntityStudio 的碰撞线）「那就修？顺便rebase下box3d原仓库？可能有更新」。按 §2 用 merge。MineBox3D 主目录停在载具线的 `vehicle` 分支上，这次在 worktree `.claude/worktrees/mesh-precision`（分支 `mesh-precision`，从 `main` 起）里做；那里的子模块是单独的克隆，提交和标签要拉回主目录的子模块，用户才能从那里推。
+- 上游三个提交：**Vehicle tech**（#241：`b3_tireJoint`，射线 / 形状扫掠的车轮——悬挂、触底、横向 / 滚动摩擦、刹车，接触点和法线每步由调用方 `b3TireJoint_SetContact` 给；标了 experimental；示例 wagon）；**Vehicle polish**（#245：悬挂的推测约束减抖）；Wayland 显示缩放（示例）。顺带：窄相的变换和 arena 改成传指针、`b3ResizeContactManifolds`、复用的接触把更新分离量推迟到求解准备阶段；转动关节加 `maxSpringTorque`（弹簧冲量封顶，默认 `FLT_MAX` = 行为不变）。
+- 冲突四个文件：`types.h`（`b3JointType` 末尾：上游的 tire 在前、我们的约束关节在后，约束关节 12 → 13）、`mesh_contact.c`（`b3ComputeMeshManifolds` 改传指针，断言留体素）、`test/CMakeLists.txt` / `test/main.c`（两边的测试都留）。
+- API（MineBox3D 主仓库）：`JointType` 在 `MOTION_LOCK` 后加 `TIRE`（桥 `s_kinds` 占位，Java 还不能建）；`RevoluteJointDef.maxSpringTorque`、`RevoluteJoint.maxSpringTorque/setMaxSpringTorque`（参数号 81）。轮胎关节的 Java API 没做，等用户定（载具线可能用得上）。
+- §3.1 的上游 bug：这次上游一个都没修（`joint.c` 的改动只是加 tire 的分支），全部保留。
+- 同一轮修了 `531325f`（§3.1）。
+- 验证：Box3D 自己的单元测试单、双精度都全过；MineBox3D JUnit 231、GameTest 110 全绿；MP 第一次 2/3——`mb3_mp_player_on_body` 推箱子那段副本往回 0.026（阈值 0.02），接着两次 3/3（往回 0.0009 / 0.0008），按时序偶发记下。
