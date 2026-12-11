@@ -128,4 +128,16 @@ final class JointParam {
     static final int MOTION_LOCK_LINEAR_Y = 161;
     static final int MOTION_LOCK_LINEAR_Z = 162;
     static final int MOTION_LOCK_ANGULAR = 163;
+
+    static final int TIRE_BRAKE_FORCE = 170;
+    static final int TIRE_NORMAL = 171;
+    static final int TIRE_SUSPENSION_LENGTH = 172;
+    static final int TIRE_NORMAL_FORCE = 173;
+    static final int TIRE_LATERAL_FORCE = 174;
+    static final int TIRE_ROLLING_FORCE = 175;
+    static final int TIRE_SATURATED = 176;
+    static final int TIRE_SUSPENSION_IMPULSE = 177;
+    static final int TIRE_STOP_IMPULSE = 178;
+    static final int TIRE_LATERAL_IMPULSE = 179;
+    static final int TIRE_ROLLING_IMPULSE = 180;
 }

@@ -124,6 +124,31 @@ static mb3_def_field s_motionLockFields[] = {
 	MB3_Z( b3MotionLockJointDef, lockAngularXY, "lockAngularXY" ),
 };
 
+static mb3_def_field s_tireFields[] = {
+	MB3_F( b3TireJointDef, normal.x, "normalX" ),
+	MB3_F( b3TireJointDef, normal.y, "normalY" ),
+	MB3_F( b3TireJointDef, normal.z, "normalZ" ),
+	MB3_F( b3TireJointDef, radius, "radius" ),
+	MB3_F( b3TireJointDef, halfWidth, "halfWidth" ),
+	MB3_F( b3TireJointDef, maxSuspensionLength, "maxSuspensionLength" ),
+	MB3_F( b3TireJointDef, restLength, "restLength" ),
+	MB3_F( b3TireJointDef, suspensionHertz, "suspensionHertz" ),
+	MB3_F( b3TireJointDef, suspensionDampingRatio, "suspensionDampingRatio" ),
+	MB3_F( b3TireJointDef, bumpDampingRatio, "bumpDampingRatio" ),
+	MB3_F( b3TireJointDef, maxSuspensionForce, "maxSuspensionForce" ),
+	MB3_F( b3TireJointDef, bumpStopHertz, "bumpStopHertz" ),
+	MB3_F( b3TireJointDef, bumpStopDampingRatio, "bumpStopDampingRatio" ),
+	MB3_F( b3TireJointDef, lateralFriction, "lateralFriction" ),
+	MB3_F( b3TireJointDef, rollingFriction, "rollingFriction" ),
+	MB3_F( b3TireJointDef, rollingResistance, "rollingResistance" ),
+	MB3_F( b3TireJointDef, brakeForce, "brakeForce" ),
+	MB3_F( b3TireJointDef, tireForceHeight, "tireForceHeight" ),
+	MB3_F( b3TireJointDef, suspensionImpulse, "suspensionImpulse" ),
+	MB3_F( b3TireJointDef, stopImpulse, "stopImpulse" ),
+	MB3_F( b3TireJointDef, lateralImpulse, "lateralImpulse" ),
+	MB3_F( b3TireJointDef, rollingImpulse, "rollingImpulse" ),
+};
+
 static mb3_def_field s_parallelFields[] = {
 	MB3_F( b3ParallelJointDef, hertz, "hertz" ),
 	MB3_F( b3ParallelJointDef, dampingRatio, "dampingRatio" ),
@@ -300,7 +325,7 @@ static mb3_joint_kind s_kinds[] = {
 	[b3_moverJoint] = { MB3_TABLE( s_moverFields ), MB3_CLASS_MOVER_JOINT_DEF },
 	[b3_pogoJoint] = { MB3_TABLE( s_pogoFields ), MB3_CLASS_POGO_JOINT_DEF },
 	[b3_motionLockJoint] = { MB3_TABLE( s_motionLockFields ), MB3_CLASS_MOTION_LOCK_JOINT_DEF },
-	[b3_tireJoint] = { NULL, 0, -1 },
+	[b3_tireJoint] = { MB3_TABLE( s_tireFields ), MB3_CLASS_TIRE_JOINT_DEF },
 	[b3_constraintJoint] = { MB3_TABLE( s_constraintFields ), MB3_CLASS_CONSTRAINT_JOINT_DEF },
 };
 
@@ -475,6 +500,7 @@ typedef union mb3_any_joint_def
 	b3MoverJointDef mover;
 	b3PogoJointDef pogo;
 	b3MotionLockJointDef motionLock;
+	b3TireJointDef tire;
 	b3ConstraintJointDef constraint;
 } mb3_any_joint_def;
 
@@ -494,6 +520,7 @@ static bool mb3_default_joint_def( int jointType, mb3_any_joint_def* def )
 		case b3_moverJoint: def->mover = b3DefaultMoverJointDef(); return true;
 		case b3_pogoJoint: def->pogo = b3DefaultPogoJointDef(); return true;
 		case b3_motionLockJoint: def->motionLock = b3DefaultMotionLockJointDef(); return true;
+		case b3_tireJoint: def->tire = b3DefaultTireJointDef(); return true;
 		case b3_constraintJoint: def->constraint = b3DefaultConstraintJointDef(); return true;
 		default: return false;
 	}
@@ -536,6 +563,11 @@ MB3_JNI( jlong, createJoint )( JNIEnv* env, jclass type, jint world, jint jointT
 	{
 		def.spherical.targetRotation = mb3_normalized( def.spherical.targetRotation );
 	}
+	else if ( jointType == b3_tireJoint )
+	{
+		// Java checks a unit vector to 1e-3, Box3D asserts it to float rounding
+		def.tire.normal = b3Normalize( def.tire.normal );
+	}
 	else if ( jointType == b3_constraintJoint )
 	{
 		def.constraint.settings.angularOrientationTarget =
@@ -558,6 +590,7 @@ MB3_JNI( jlong, createJoint )( JNIEnv* env, jclass type, jint world, jint jointT
 		case b3_moverJoint: id = b3CreateMoverJoint( worldId, &def.mover ); break;
 		case b3_pogoJoint: id = b3CreatePogoJoint( worldId, &def.pogo ); break;
 		case b3_motionLockJoint: id = b3CreateMotionLockJoint( worldId, &def.motionLock ); break;
+		case b3_tireJoint: id = b3CreateTireJoint( worldId, &def.tire ); break;
 		case b3_constraintJoint: id = b3CreateConstraintJoint( worldId, &def.constraint ); break;
 		default: break;
 	}
@@ -756,6 +789,18 @@ enum mb3_joint_param
 	MB3_JP_MOTION_LOCK_LINEAR_Y = 161,
 	MB3_JP_MOTION_LOCK_LINEAR_Z = 162,
 	MB3_JP_MOTION_LOCK_ANGULAR = 163,
+
+	MB3_JP_TIRE_BRAKE_FORCE = 170,
+	MB3_JP_TIRE_NORMAL = 171,
+	MB3_JP_TIRE_SUSPENSION_LENGTH = 172,
+	MB3_JP_TIRE_NORMAL_FORCE = 173,
+	MB3_JP_TIRE_LATERAL_FORCE = 174,
+	MB3_JP_TIRE_ROLLING_FORCE = 175,
+	MB3_JP_TIRE_SATURATED = 176,
+	MB3_JP_TIRE_SUSPENSION_IMPULSE = 177,
+	MB3_JP_TIRE_STOP_IMPULSE = 178,
+	MB3_JP_TIRE_LATERAL_IMPULSE = 179,
+	MB3_JP_TIRE_ROLLING_IMPULSE = 180,
 };
 
 // The joint type a parameter belongs to, -1 for the base ones.
@@ -783,7 +828,9 @@ static int mb3_param_joint_type( int param )
 		return b3_moverJoint;
 	if ( param < 160 )
 		return b3_pogoJoint;
-	return b3_motionLockJoint;
+	if ( param < 170 )
+		return b3_motionLockJoint;
+	return b3_tireJoint;
 }
 
 // Box3D asserts on a property of another joint type, then uses the joint as that type: refuse it first.
@@ -920,8 +967,24 @@ MB3_JNI( void, jointSet )( JNIEnv* env, jclass type, jlong joint, jint param, jf
 		case MB3_JP_MOTION_LOCK_LINEAR_Z: b3MotionLockJoint_EnableLinearLock( id, 2, on ); break;
 		case MB3_JP_MOTION_LOCK_ANGULAR: b3MotionLockJoint_EnableAngularLock( id, on ); break;
 
+		case MB3_JP_TIRE_BRAKE_FORCE: b3TireJoint_SetBrakeForce( id, a ); break;
+
 		default: mb3_throw_illegal_argument( env, "not a joint property that can be set" ); return;
 	}
+	mb3_check( env );
+}
+
+MB3_JNI( void, tireJointSetContact )( JNIEnv* env, jclass type, jlong joint, jfloat px, jfloat py, jfloat pz, jfloat nx,
+									  jfloat ny, jfloat nz )
+{
+	(void)type;
+	b3JointId id = mb3_joint( joint );
+	if ( mb3_param_fits( env, id, MB3_JP_TIRE_NORMAL ) == false )
+	{
+		return;
+	}
+	// Java checks a unit vector to 1e-3, Box3D asserts it to float rounding
+	b3TireJoint_SetContact( id, mb3_vec3( px, py, pz ), b3Normalize( mb3_vec3( nx, ny, nz ) ) );
 	mb3_check( env );
 }
 
@@ -1097,6 +1160,18 @@ MB3_JNI( jint, jointGet )( JNIEnv* env, jclass type, jlong joint, jint param, jf
 		case MB3_JP_MOTION_LOCK_LINEAR_Y: v[0] = b3MotionLockJoint_IsLinearLockEnabled( id, 1 ); break;
 		case MB3_JP_MOTION_LOCK_LINEAR_Z: v[0] = b3MotionLockJoint_IsLinearLockEnabled( id, 2 ); break;
 		case MB3_JP_MOTION_LOCK_ANGULAR: v[0] = b3MotionLockJoint_IsAngularLockEnabled( id ); break;
+
+		case MB3_JP_TIRE_BRAKE_FORCE: v[0] = b3TireJoint_GetBrakeForce( id ); break;
+		case MB3_JP_TIRE_NORMAL: vector = b3TireJoint_GetNormal( id ); goto vec3;
+		case MB3_JP_TIRE_SUSPENSION_LENGTH: v[0] = b3TireJoint_GetSuspensionLength( id ); break;
+		case MB3_JP_TIRE_NORMAL_FORCE: v[0] = b3TireJoint_GetNormalForce( id ); break;
+		case MB3_JP_TIRE_LATERAL_FORCE: v[0] = b3TireJoint_GetLateralForce( id ); break;
+		case MB3_JP_TIRE_ROLLING_FORCE: v[0] = b3TireJoint_GetRollingForce( id ); break;
+		case MB3_JP_TIRE_SATURATED: v[0] = b3TireJoint_IsSaturated( id ); break;
+		case MB3_JP_TIRE_SUSPENSION_IMPULSE: v[0] = b3TireJoint_GetSuspensionImpulse( id ); break;
+		case MB3_JP_TIRE_STOP_IMPULSE: v[0] = b3TireJoint_GetStopImpulse( id ); break;
+		case MB3_JP_TIRE_LATERAL_IMPULSE: v[0] = b3TireJoint_GetLateralImpulse( id ); break;
+		case MB3_JP_TIRE_ROLLING_IMPULSE: v[0] = b3TireJoint_GetRollingImpulse( id ); break;
 
 		default: mb3_throw_illegal_argument( env, "not a joint property that can be read" ); return 0;
 	}

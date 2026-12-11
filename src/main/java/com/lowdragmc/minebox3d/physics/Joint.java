@@ -28,6 +28,7 @@ public abstract sealed class Joint
                 MoverJoint,
                 PogoJoint,
                 MotionLockJoint,
+                TireJoint,
                 ConstraintJoint {
 
     final PhysicsWorld world;

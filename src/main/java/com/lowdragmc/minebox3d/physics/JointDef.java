@@ -35,6 +35,7 @@ public abstract sealed class JointDef<J extends Joint, D extends JointDef<J, D>>
                 MoverJointDef,
                 PogoJointDef,
                 MotionLockJointDef,
+                TireJointDef,
                 ConstraintJointDef {
 
     @Nullable

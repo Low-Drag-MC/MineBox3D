@@ -135,7 +135,8 @@
 - 来由：用户（EntityStudio 的碰撞线）「那就修？顺便rebase下box3d原仓库？可能有更新」。按 §2 用 merge。MineBox3D 主目录停在载具线的 `vehicle` 分支上，这次在 worktree `.claude/worktrees/mesh-precision`（分支 `mesh-precision`，从 `main` 起）里做；那里的子模块是单独的克隆，提交和标签要拉回主目录的子模块，用户才能从那里推。
 - 上游三个提交：**Vehicle tech**（#241：`b3_tireJoint`，射线 / 形状扫掠的车轮——悬挂、触底、横向 / 滚动摩擦、刹车，接触点和法线每步由调用方 `b3TireJoint_SetContact` 给；标了 experimental；示例 wagon）；**Vehicle polish**（#245：悬挂的推测约束减抖）；Wayland 显示缩放（示例）。顺带：窄相的变换和 arena 改成传指针、`b3ResizeContactManifolds`、复用的接触把更新分离量推迟到求解准备阶段；转动关节加 `maxSpringTorque`（弹簧冲量封顶，默认 `FLT_MAX` = 行为不变）。
 - 冲突四个文件：`types.h`（`b3JointType` 末尾：上游的 tire 在前、我们的约束关节在后，约束关节 12 → 13）、`mesh_contact.c`（`b3ComputeMeshManifolds` 改传指针，断言留体素）、`test/CMakeLists.txt` / `test/main.c`（两边的测试都留）。
-- API（MineBox3D 主仓库）：`JointType` 在 `MOTION_LOCK` 后加 `TIRE`（桥 `s_kinds` 占位，Java 还不能建）；`RevoluteJointDef.maxSpringTorque`、`RevoluteJoint.maxSpringTorque/setMaxSpringTorque`（参数号 81）。轮胎关节的 Java API 没做，等用户定（载具线可能用得上）。
+- API（MineBox3D 主仓库）：`JointType` 在 `MOTION_LOCK` 后加 `TIRE`（桥 `s_kinds` 占位，Java 还不能建）；`RevoluteJointDef.maxSpringTorque`、`RevoluteJoint.maxSpringTorque/setMaxSpringTorque`（参数号 81）。
+- 同日用户「如果是box3d的 有就做呗」⇒ 轮胎关节的 Java API 也接上（`03-threading-and-api.md` 关节一行）：`TireJointDef` / `TireJoint`，参数号 170–180，桥多一个 `tireJointSetContact`（法线在桥里再归一一次：Java 查单位向量到 1e-3，Box3D 断言到 float 舍入）；`s_kinds` 的占位换成真的字段表。
 - §3.1 的上游 bug：这次上游一个都没修（`joint.c` 的改动只是加 tire 的分支），全部保留。
 - 同一轮修了 `531325f`（§3.1）。
 - 验证：Box3D 自己的单元测试单、双精度都全过；MineBox3D JUnit 231、GameTest 110 全绿；MP 第一次 2/3——`mb3_mp_player_on_body` 推箱子那段副本往回 0.026（阈值 0.02），接着两次 3/3（往回 0.0009 / 0.0008），按时序偶发记下。

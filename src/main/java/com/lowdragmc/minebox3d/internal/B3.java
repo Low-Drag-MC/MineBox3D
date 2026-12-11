@@ -22,6 +22,7 @@ import com.lowdragmc.minebox3d.physics.ShapeDef;
 import com.lowdragmc.minebox3d.physics.SphericalJointDef;
 import com.lowdragmc.minebox3d.physics.SurfaceMaterial;
 import com.lowdragmc.minebox3d.physics.SwingLimitShape;
+import com.lowdragmc.minebox3d.physics.TireJointDef;
 import com.lowdragmc.minebox3d.physics.WeldJointDef;
 import com.lowdragmc.minebox3d.physics.WheelJointDef;
 import com.lowdragmc.minebox3d.physics.WorldDef;
@@ -68,6 +69,7 @@ public final class B3 {
             MoverJointDef.class,
             PogoJointDef.class,
             MotionLockJointDef.class,
+            TireJointDef.class,
             ConstraintJointDef.class,
             ConstraintJointSettings.class,
             ConstraintDrive.class,
@@ -661,6 +663,10 @@ public final class B3 {
 
     /** Writes the property into {@code out} and returns how many values it is. */
     public static native int jointGet(long joint, int param, float[] out);
+
+    /** Where a tire touches the ground: the point in body A's space, the normal in world space. */
+    public static native void tireJointSetContact(
+            long joint, float px, float py, float pz, float nx, float ny, float nz);
 
     // ---- constraint joints (MineBox3D) --------------------------------------------------------
 
