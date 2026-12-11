@@ -835,7 +835,10 @@ public final class SyncedBodies {
         final ServerGamePacketListenerImpl connection;
         /** network id → the shapes revision it was sent */
         final Int2IntOpenHashMap known = new Int2IntOpenHashMap();
-        /** network id → the damping, gravity scale and fixed rotation it was sent ({@link Synced#motion}) */
+        /**
+         * network id → the damping, gravity scale, fixed rotation and being pushed by entities it was sent
+         * ({@link Synced#motion})
+         */
         final Int2IntOpenHashMap knownMotion = new Int2IntOpenHashMap();
         /** what it should see this tick */
         final Int2ObjectOpenHashMap<Body> visible = new Int2ObjectOpenHashMap<>();
@@ -1010,7 +1013,10 @@ public final class SyncedBodies {
         boolean complete;
 
         int shapesRevision = Integer.MIN_VALUE;
-        /** Damping, gravity scale and fixed rotation, hashed; a change is sent as a {@link BodySyncPayload.Tuning} */
+        /**
+         * Damping, gravity scale, fixed rotation and whether entities push it, hashed; a change is sent as a
+         * {@link BodySyncPayload.Tuning}
+         */
         int motion;
 
         Synced(int id) {
@@ -1035,7 +1041,8 @@ public final class SyncedBodies {
                                                     * (31 * Float.floatToIntBits(body.linearDamping())
                                                             + Float.floatToIntBits(body.angularDamping()))
                                             + Float.floatToIntBits(body.gravityScale()))
-                            + (body.isFixedRotation() ? 1 : 0);
+                            + (body.isFixedRotation() ? 1 : 0)
+                            + (EntityCollisions.pushable(body) ? 2 : 0);
             Vector3d p = body.position(new Vector3d());
             Quaternionf q = body.rotation(new Quaternionf());
             Vector3f v = body.linearVelocity(new Vector3f());

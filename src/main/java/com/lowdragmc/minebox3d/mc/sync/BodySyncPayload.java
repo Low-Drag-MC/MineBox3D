@@ -20,8 +20,8 @@ import org.joml.Vector3f;
  * <b>One tick of synced bodies for one player</b> (design doc {@code 04-entities-and-bodies.md} §10), server to
  * client: the bodies it starts seeing, where the ones it sees moved to, and the ones it stops seeing; the server's
  * physics tick they are as of, and the player's own frame that tick ran ({@link SyncedBodies.Prediction}) — what its
- * client holds them against — or {@link #NO_FRAME}; the bodies it sees whose damping, gravity scale or fixed
- * rotation changed ({@link Tuning}); and, with spawns, the {@link CollisionCategories} ids its client has not had yet,
+ * client holds them against — or {@link #NO_FRAME}; the bodies it sees whose damping, gravity scale, fixed
+ * rotation or being pushed by entities changed ({@link Tuning}); and, with spawns, the {@link CollisionCategories} ids its client has not had yet,
  * which the spawns' filters are read by: {@code categories.get(i)} is the server's bit
  * {@code FIRST_FREE_BIT + categoriesFrom + i}.
  *
@@ -73,8 +73,9 @@ public record BodySyncPayload(
     }
 
     /**
-     * A body's {@link Dynamics} anew, its damping, gravity scale or fixed rotation changed: put on its replica where it
-     * is, rather than the replica made again — a physics character turns its gravity off and on at every jump.
+     * A body's {@link Dynamics} anew, its damping, gravity scale, fixed rotation or whether entities push it changed: put
+     * on its replica where it is, rather than the replica made again — a physics character turns its gravity off and on
+     * at every jump, a parked car stops being pushed.
      */
     public record Tuning(int id, Dynamics dynamics) {}
 

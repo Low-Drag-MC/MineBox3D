@@ -437,7 +437,7 @@ EntityStudio 58-3b review（两个只读 opus 并行）里原生扫掠的一高�
 - API：`SyncedBodies.isPredicting / isDynamicOnServer / predict(body)`（模组自己的交互也能用，比如技能打到箱子）；`serverVelocity` 等在预测中答本地模拟的。
 - 测试：JUnit 159（`BodySyncPayloadTest` 往返 + `whole` + 不可用值）；GameTest 69；MP `mb3_mp_player_on_body` 加了原版玩家三段（推一个、推着撞另一个、推到看不见的刚体上），各检查服务端推动了 / 挡住了 + 客户端副本和服务端一致（< 0.01）——原版的「推的时候一顿一顿」照旧，没有检查。预测本身的测试在 EntityStudio `es_mp_push_crate`（三段：0 次纠正 / 0 次纠正 + 两个都本地模拟过 / 撞看不见的刚体时纠正 5 次、最后玩家和箱子都和服务端一致）。
 - review（一个只读 opus）：两高三中，都修了：高 1 推着撞另一个同步箱子被当墙（→ 相邻一起模拟 + 不算墙）；高 2 交回时队列空就停在预测的位置（→ 开到最后一个状态）；中 3 推的过程中不对账（→ 对账）；中 4 交回时机太早（服务端积压、延迟读数不准、还在滑）（→ 要一致才交回 + 上限）；中 5 支撑物客户端没有时会掉下去（→ `whole`）。测出来的：原版玩家不能预测（见上）、两个挨着互相续期、代理提前量。
-- **低（记下不修）**：重算时扫的是箱子现在（预测后）的位置，不是那一帧的；第一次推时副本还是运动学、`isPinned` 看不到它的接触；服务端改 `pushedByEntities` / 阻尼 / 重力倍数 / 摩擦不会重发（只有形状和质量版本会）；对账的「一个来回 + 1」是估的（误差靠 3 tick 的容差吃掉）；`whole` 只看接触，不看「这个客户端有没有收到那个同步刚体」。
+- **低（记下不修）**：重算时扫的是箱子现在（预测后）的位置，不是那一帧的；第一次推时副本还是运动学、`isPinned` 看不到它的接触；服务端改 `pushedByEntities` / 阻尼 / 重力倍数 / 摩擦不会重发（只有形状和质量版本会）（后来阻尼 / 重力倍数 / 轴锁定走 `Tuning`，§26 起 `pushedByEntities` 也是；摩擦照旧不重发）；对账的「一个来回 + 1」是估的（误差靠 3 tick 的容差吃掉）；`whole` 只看接触，不看「这个客户端有没有收到那个同步刚体」。
 - 版本 0.2.3 → 0.2.5（0.2.4 是第一版，review 后重发 0.2.5），已发 mavenLocal。主仓库仍未提交。
 
 ## 17. 实体的物理碰撞开关 + 刚体不碰某个实体（2026-11-02 深夜，0.3.5，为 EntityStudio doc 56 §20.9）
@@ -496,7 +496,7 @@ EntityStudio 58-3b review（两个只读 opus 并行）里原生扫掠的一高�
   - `know(tick, body, 服务端状态)`：和那一 tick 的记录比，差 > 10 cm / 4° 就记成「已知」，从下一 tick 起重算；没记录（刚进范围、比历史还旧）就不比也不动；
   - `resimulate(from)`：范围外的先停用、跑完放回；范围内的还原到 from − 1，逐 tick 告诉监听者（`TickListener.beforeResimTick / afterResimTick`）、运动学的照记录开、只走世界的步、已知的对齐；事件丢掉；前后的差记成画面误差 6 帧消掉（超过 2.5 格直接跳）；
   - `requestResimulation` / `resimulateIfAsked`（public：预测者在自己这一帧前先跑）/ `canResimulateFrom`。
-- **同步协议**（版本 5）：状态包带服务端 tick 和那个玩家这一 tick 跑的帧（`SyncedBodies.Prediction` 由 ES 注册）；有帧的玩家，周围 10 格的刚体每 tick 都发。每个状态带 `whole`（碰着的都是客户端也有的）和 `joints`（关节数，**按客户端分别扣掉它自己预测的那个身体拉着这个刚体的关节**——`Prediction.ownBodyOf`；它踩上踩下时客户端那两个关节立刻有、立刻没，服务端的话晚一个来回）；`Dynamics` 带阻尼、重力倍数、轴锁定，这几样变了用 `Tuning` 原地改复制体（不重发 Spawn——物理角色每次离地落地都会开关自己的重力）。
+- **同步协议**（版本 5）：状态包带服务端 tick 和那个玩家这一 tick 跑的帧（`SyncedBodies.Prediction` 由 ES 注册）；有帧的玩家，周围 10 格的刚体每 tick 都发。每个状态带 `whole`（碰着的都是客户端也有的）和 `joints`（关节数，**按客户端分别扣掉它自己预测的那个身体拉着这个刚体的关节**——`Prediction.ownBodyOf`；它踩上踩下时客户端那两个关节立刻有、立刻没，服务端的话晚一个来回）；`Dynamics` 带阻尼、重力倍数、轴锁定（§26 起还有「实体推不推它」），这几样变了用 `Tuning` 原地改复制体（不重发 Spawn——物理角色每次离地落地都会开关自己的重力）。
 - **客户端预测者**（`SyncedBodies.Predictor`，ES 注册）：周围 8 格内、客户端能照样模拟的复制体（`whole`、关节数够、`simulates` 说要）变动态、按服务端的质量 / 阻尼 / 重力 / 锁定在本地模拟，状态到了走 `know`；自己的刚体按标签 + 名字认出，不建复制体（换了预测者也从「发过来的都有谁」里重新认出）；别的客户端预测的角色只跟随。
 - 和 §16 的区别：§16 是「推的时候临时模拟、推完交还」两份模拟靠阈值缝；这里是 UE 的整套：客户端一直按服务端说的帧预测，对不上就整个范围倒回去重跑。
 - 测试：`RewindHistoryTest`（JUnit 6）、`RewindGameTest`（7）、`PredictedReplicaGameTest`（9）；全量 GameTest 101。
@@ -584,3 +584,12 @@ EntityStudio 58-3b review（两个只读 opus 并行）里原生扫掠的一高�
   - EntityStudio `PhysicsBackendGameTest.itsPredictingCopyRunsItsFramesAgainFromTheServersWord` 往服务端关卡的物理里塞了一个「自己的」Spawn（没有形状）；现在它会被建出来收起、预测者走后放回、没人删，留在 GameTest 关卡里。没有形状，无害，是测试残留。
   - 物理后端的玩家（ES 物理角色）上车时，自己的胶囊预测结束、胶囊的副本放回，到服务端的 Removal 到之前会有一个运动学胶囊；服务端在这个 tick 末尾发 Removal、下一 tick 开头才发骑乘包，通常 0 tick、最多约 1 tick。
   - 测试缺口：没断言收起的副本真的不在模拟里（去掉 `setEnabled(false)` 两个测试照样绿）；预测期间 Removal 后不该回来、P→P' 换了别的刚体、预测期间的 Tuning / 重发 Spawn 没测；「放回后停在那里」只跑了一次 `beforeSteps`、状态速度是 0，偏弱。
+
+## 26. 「实体推不推它」变了要告诉客户端（2026-12-12，EntityStudio doc 80 跑车）
+
+- 需求：EntityStudio 示例的物理跑车停着（手刹）时，用户要「人推不动」。车的刹车是 UE 那样的阻尼（只限制滑多快、静止时没有抓地），一直顶着推就会慢慢挪（真玩家 1.5 秒 6 cm）。示例的做法是停车时 `LevelBodies.setPushedByEntities(body, false)`：实体把它当墙，服务端的代理不建、玩家报上来的推被 `SyncedRiders` 丢掉。
+- 缺口：这个标志只在 Spawn 里发（`Dynamics.pushedByEntities`）。之后再改，客户端的副本不知道，`serverMass` 照旧答「推得动」，玩家在自己客户端上照样推着副本走，然后被服务端拉回。
+- 修（不改网络包）：`Synced.motion` 的哈希加上 `EntityCollisions.pushable(body)`；它变了就发一个 `Tuning`，里面的 `Dynamics` 本来就带这个标志，客户端把它换到副本上（跟随的、本地模拟的、预测者收起来的那份都换），`serverMass` 读到的就是新的。单独翻转让哈希正好变 ±2，不会被碰撞掩盖。
+- 测试：MP `mb3_mp_body_sync` 加两段——服务端关掉 ⇒ 两个客户端的副本 `serverMass` 答否；再改回默认 ⇒ 答是；结尾的 Added / Removed 计数不变，说明是原地改、没有重建副本。GameTest 115/115、JUnit 229、MP 3/3（69 项，waitUntil 不计数）。
+- review（独立只读，opus）：没有高 / 中。修了这次没跟着改的文档（`View.knownMotion` 的 javadoc；本文 §16 的低级项、§20 的同步协议那句）。低（记下，不修）：EntityStudio 物理后端的角色（`PhysicsMovementTarget`，一个动态刚体）直接在 Box3D 里和车身接触，不走代理和 `EntityCollisions`，这个标志管不到它——物理角色照样推得动「不让实体推」的刚体。
+- 和前两节一样只在 `vehicle` 分支，没进 `main`；mavenLocal 0.4.0.1 重发。

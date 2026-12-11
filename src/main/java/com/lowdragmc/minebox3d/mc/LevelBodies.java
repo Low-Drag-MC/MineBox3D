@@ -45,7 +45,10 @@ public final class LevelBodies {
         return set != null ? set : body.type() == BodyType.DYNAMIC;
     }
 
-    /** {@code null} goes back to the default. */
+    /**
+     * {@code null} goes back to the default. A {@linkplain #setSynced synced} body's copies on clients follow it from the
+     * next sync: entities walking into one there push it, or stop at it.
+     */
     public static void setPushedByEntities(Body body, @Nullable Boolean pushed) {
         Wants wants = wants(body);
         body.attach(Wants.class, new Wants(wants.terrain, pushed, wants.synced));

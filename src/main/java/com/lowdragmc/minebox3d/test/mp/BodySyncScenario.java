@@ -16,6 +16,7 @@ import com.lowdragmc.minebox3d.physics.BodyDef;
 import com.lowdragmc.minebox3d.physics.BodyType;
 import com.lowdragmc.minebox3d.physics.Filter;
 import com.lowdragmc.minebox3d.physics.Geometry;
+import com.lowdragmc.minebox3d.physics.MassData;
 import com.lowdragmc.minebox3d.physics.ShapeDef;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.level.ServerPlayer;
@@ -295,6 +296,21 @@ public class BodySyncScenario implements MPScenario {
                                         && SyncedBodies.serverVelocity(MpClient.replica(SYNCED), new Vector3f())
                                                         .length()
                                                 < 0.05f))
+                // its replica is told, not made again: the events counted at the end would be one more
+                .server("entities no longer push it", sc -> LevelBodies.setPushedByEntities(box(sc), false))
+                .allClients(
+                        "its replica is as heavy as a wall to them",
+                        b -> b.waitUntil(
+                                "no mass to push against",
+                                ctx -> MpClient.replica(SYNCED) != null
+                                        && !SyncedBodies.serverMass(MpClient.replica(SYNCED), new MassData())))
+                .server("entities push it again", sc -> LevelBodies.setPushedByEntities(box(sc), null))
+                .allClients(
+                        "and its replica is pushed again",
+                        b -> b.waitUntil(
+                                "its mass to push against",
+                                ctx -> MpClient.replica(SYNCED) != null
+                                        && SyncedBodies.serverMass(MpClient.replica(SYNCED), new MassData())))
                 .server(
                         "make it a ball",
                         sc -> box(sc).shapes().getFirst().setGeometry(new Geometry.Sphere(0, 0, 0, 0.5f), true))
