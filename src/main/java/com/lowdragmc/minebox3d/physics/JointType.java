@@ -28,6 +28,8 @@ public enum JointType {
     POGO,
     /** Locks body B's movement along frame A's axes, and its turning to frame A's z axis: a body kept upright. */
     MOTION_LOCK,
+    /** Box3D's ray / shape cast wheel: suspension and tyre friction against a ground normal. Not created from Java yet. */
+    TIRE,
     /** MineBox3D's: one UE physics asset constraint, each degree of freedom free, limited or locked, with drives. */
     CONSTRAINT
 }

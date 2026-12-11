@@ -49,6 +49,16 @@ public final class RevoluteJoint extends Joint {
         set(JointParam.REVOLUTE_DAMPING, dampingRatio);
     }
 
+    /** N·m: the most the spring pulls with. */
+    public float maxSpringTorque() {
+        return get(JointParam.REVOLUTE_MAX_SPRING_TORQUE);
+    }
+
+    public void setMaxSpringTorque(float torque) {
+        Checks.notNegative(torque, "max spring torque");
+        set(JointParam.REVOLUTE_MAX_SPRING_TORQUE, torque);
+    }
+
     public float targetAngle() {
         return get(JointParam.REVOLUTE_TARGET_ANGLE);
     }

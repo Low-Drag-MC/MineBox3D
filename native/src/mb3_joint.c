@@ -148,6 +148,7 @@ static mb3_def_field s_revoluteFields[] = {
 	MB3_Z( b3RevoluteJointDef, enableSpring, "enableSpring" ),
 	MB3_F( b3RevoluteJointDef, hertz, "hertz" ),
 	MB3_F( b3RevoluteJointDef, dampingRatio, "dampingRatio" ),
+	MB3_F( b3RevoluteJointDef, maxSpringTorque, "maxSpringTorque" ),
 	MB3_Z( b3RevoluteJointDef, enableLimit, "enableLimit" ),
 	MB3_F( b3RevoluteJointDef, lowerAngle, "lowerAngle" ),
 	MB3_F( b3RevoluteJointDef, upperAngle, "upperAngle" ),
@@ -299,6 +300,7 @@ static mb3_joint_kind s_kinds[] = {
 	[b3_moverJoint] = { MB3_TABLE( s_moverFields ), MB3_CLASS_MOVER_JOINT_DEF },
 	[b3_pogoJoint] = { MB3_TABLE( s_pogoFields ), MB3_CLASS_POGO_JOINT_DEF },
 	[b3_motionLockJoint] = { MB3_TABLE( s_motionLockFields ), MB3_CLASS_MOTION_LOCK_JOINT_DEF },
+	[b3_tireJoint] = { NULL, 0, -1 },
 	[b3_constraintJoint] = { MB3_TABLE( s_constraintFields ), MB3_CLASS_CONSTRAINT_JOINT_DEF },
 };
 
@@ -695,6 +697,7 @@ enum mb3_joint_param
 	MB3_JP_REVOLUTE_MOTOR_SPEED = 78,
 	MB3_JP_REVOLUTE_MOTOR_TORQUE = 79,
 	MB3_JP_REVOLUTE_MAX_MOTOR_TORQUE = 80,
+	MB3_JP_REVOLUTE_MAX_SPRING_TORQUE = 81,
 
 	MB3_JP_SPHERICAL_CONE_LIMIT = 90,
 	MB3_JP_SPHERICAL_CONE_LIMIT_ANGLE = 91,
@@ -867,6 +870,7 @@ MB3_JNI( void, jointSet )( JNIEnv* env, jclass type, jlong joint, jint param, jf
 		case MB3_JP_REVOLUTE_MOTOR: b3RevoluteJoint_EnableMotor( id, on ); break;
 		case MB3_JP_REVOLUTE_MOTOR_SPEED: b3RevoluteJoint_SetMotorSpeed( id, a ); break;
 		case MB3_JP_REVOLUTE_MAX_MOTOR_TORQUE: b3RevoluteJoint_SetMaxMotorTorque( id, a ); break;
+		case MB3_JP_REVOLUTE_MAX_SPRING_TORQUE: b3RevoluteJoint_SetMaxSpringTorque( id, a ); break;
 
 		case MB3_JP_SPHERICAL_CONE_LIMIT: b3SphericalJoint_EnableConeLimit( id, on ); break;
 		case MB3_JP_SPHERICAL_CONE_LIMIT_ANGLE: b3SphericalJoint_SetConeLimit( id, a ); break;
@@ -1015,6 +1019,7 @@ MB3_JNI( jint, jointGet )( JNIEnv* env, jclass type, jlong joint, jint param, jf
 		case MB3_JP_REVOLUTE_MOTOR_SPEED: v[0] = b3RevoluteJoint_GetMotorSpeed( id ); break;
 		case MB3_JP_REVOLUTE_MOTOR_TORQUE: v[0] = b3RevoluteJoint_GetMotorTorque( id ); break;
 		case MB3_JP_REVOLUTE_MAX_MOTOR_TORQUE: v[0] = b3RevoluteJoint_GetMaxMotorTorque( id ); break;
+		case MB3_JP_REVOLUTE_MAX_SPRING_TORQUE: v[0] = b3RevoluteJoint_GetMaxSpringTorque( id ); break;
 
 		case MB3_JP_SPHERICAL_CONE_LIMIT: v[0] = b3SphericalJoint_IsConeLimitEnabled( id ); break;
 		case MB3_JP_SPHERICAL_CONE_LIMIT_ANGLE: v[0] = b3SphericalJoint_GetConeLimit( id ); break;

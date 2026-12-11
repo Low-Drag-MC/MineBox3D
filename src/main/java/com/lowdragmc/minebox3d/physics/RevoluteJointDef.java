@@ -11,6 +11,9 @@ public final class RevoluteJointDef extends JointDef<RevoluteJoint, RevoluteJoin
     public boolean enableSpring;
     public float hertz;
     public float dampingRatio;
+    /** N·m: the most the spring pulls with. Uncapped by default. */
+    public float maxSpringTorque;
+
     public boolean enableLimit;
     /** Radians, Box3D clamps both to ±0.99π. */
     public float lowerAngle, upperAngle;
@@ -35,6 +38,7 @@ public final class RevoluteJointDef extends JointDef<RevoluteJoint, RevoluteJoin
         RevoluteJoint.checkTargetAngle(targetAngle);
         Checks.notNegative(hertz, "spring hertz");
         Checks.notNegative(dampingRatio, "spring damping ratio");
+        Checks.notNegative(maxSpringTorque, "max spring torque");
         Checks.range(lowerAngle, upperAngle, "angle limits");
         Checks.notNegative(maxMotorTorque, "max motor torque");
         Checks.finite(motorSpeed, "motor speed");

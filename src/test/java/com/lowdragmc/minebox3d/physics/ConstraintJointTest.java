@@ -88,9 +88,9 @@ class ConstraintJointTest {
             MotorJoint motor = world.createJoint(new MotorJointDef().bodies(world.createBody(new BodyDef()), bar));
             assertEquals(JointType.MOTOR.ordinal(), B3.jointGetType(motor.id()));
             assertEquals(
-                    JointType.WHEEL.ordinal() + 4,
+                    JointType.WHEEL.ordinal() + 5,
                     JointType.CONSTRAINT.ordinal(),
-                    "Box3D's mover, pogo and motion lock joints sit between");
+                    "Box3D's mover, pogo, motion lock and tire joints sit between");
         }
     }
 

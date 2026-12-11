@@ -75,6 +75,9 @@ class JointTest {
             assertEquals(3, revolute.springHertz());
             revolute.setSpringDampingRatio(0.4f);
             assertEquals(0.4f, revolute.springDampingRatio());
+            assertEquals(Float.MAX_VALUE, revolute.maxSpringTorque(), "uncapped unless asked");
+            revolute.setMaxSpringTorque(16);
+            assertEquals(16, revolute.maxSpringTorque());
             revolute.setTargetAngle(0.7f);
             assertEquals(0.7f, revolute.targetAngle());
             revolute.enableLimit(true);

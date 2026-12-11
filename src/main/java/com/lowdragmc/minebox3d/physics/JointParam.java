@@ -71,6 +71,7 @@ final class JointParam {
     static final int REVOLUTE_MOTOR_SPEED = 78;
     static final int REVOLUTE_MOTOR_TORQUE = 79;
     static final int REVOLUTE_MAX_MOTOR_TORQUE = 80;
+    static final int REVOLUTE_MAX_SPRING_TORQUE = 81;
 
     static final int SPHERICAL_CONE_LIMIT = 90;
     static final int SPHERICAL_CONE_LIMIT_ANGLE = 91;
