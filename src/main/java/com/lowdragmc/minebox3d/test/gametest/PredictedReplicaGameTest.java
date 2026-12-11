@@ -7,6 +7,7 @@ import com.lowdragmc.minebox3d.mc.LevelRewind;
 import com.lowdragmc.minebox3d.mc.entity.StepUpOn;
 import com.lowdragmc.minebox3d.mc.sync.BodySyncPayload;
 import com.lowdragmc.minebox3d.mc.sync.SyncedBodies;
+import com.lowdragmc.minebox3d.mc.sync.SyncedBodyEvent;
 import com.lowdragmc.minebox3d.physics.Body;
 import com.lowdragmc.minebox3d.physics.BodyDef;
 import com.lowdragmc.minebox3d.physics.BodyType;
@@ -14,12 +15,15 @@ import com.lowdragmc.minebox3d.physics.Geometry;
 import com.lowdragmc.minebox3d.physics.RevoluteJointDef;
 import com.lowdragmc.minebox3d.physics.ShapeDef;
 import com.lowdragmc.minebox3d.physics.WorldDef;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.function.Consumer;
 import net.minecraft.core.BlockPos;
 import net.minecraft.gametest.framework.GameTest;
 import net.minecraft.gametest.framework.GameTestHelper;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.phys.Vec3;
+import net.neoforged.neoforge.common.NeoForge;
 import net.neoforged.neoforge.gametest.GameTestHolder;
 import net.neoforged.neoforge.gametest.PrefixGameTestTemplate;
 import org.jetbrains.annotations.Nullable;
@@ -320,6 +324,76 @@ public final class PredictedReplicaGameTest {
             stage.tick();
             helper.assertTrue(
                     stage.physics.rewind().resimulations() == 1, "the server's word of it held against its own");
+        }
+        helper.succeed();
+    }
+
+    /**
+     * Its own body let go — a car got out of — is a replica again, where the server last said, and said to have come:
+     * the server sent it once, long before, and does not again.
+     */
+    @GameTest(template = "empty", batch = "minebox3d_predicted", timeoutTicks = 100)
+    @PrefixGameTestTemplate(false)
+    public static void itsOwnBodyLetGoIsAReplicaAgainWhereTheServerLastSaid(GameTestHelper helper) {
+        List<Body> added = new ArrayList<>();
+        Consumer<SyncedBodyEvent.Added> listener = event -> added.add(event.getReplica());
+        NeoForge.EVENT_BUS.addListener(SyncedBodyEvent.Added.class, listener);
+        try (Stage stage = new Stage(helper)) {
+            Vec3 c = stage.centre;
+            stage.physics.sync().setPredictor(null);
+            stage.spawn(5, c.x + 1, c.y + 0.4, c.z, OWN_TAG);
+            Body own = stage.physics.createBody(
+                    new BodyDef().type(BodyType.DYNAMIC).position(c.x + 1, c.y + 0.4, c.z));
+            own.createShape(new ShapeDef().density(100), Geometry.Box.of(0.4f, 0.4f, 0.4f));
+            LevelBodies.setNeedsTerrain(own, false);
+            stage.predictor.own = own;
+            stage.physics.sync().setPredictor(stage.predictor);
+            helper.assertTrue(stage.physics.sync().replica(5) == null, "none while its own");
+            stage.ticks(helper, 5);
+            stage.state(5, c.x + 4, c.y + 0.4, c.z, stage.physics.ticks() - 2);
+            stage.ticks(helper, 2);
+            stage.physics.sync().setPredictor(null);
+            own.destroy();
+            Body replica = stage.physics.sync().replica(5);
+            helper.assertTrue(replica != null, "a replica again once let go");
+            helper.assertTrue(added.contains(replica), "said to have come");
+            helper.assertTrue(replica.type() == BodyType.KINEMATIC && replica.isEnabled(), "followed");
+            double x = replica.position(new Vector3d()).x - c.x;
+            helper.assertTrue(Math.abs(x - 4) < 0.01, "where the server last said: " + x);
+            stage.physics.sync().beforeSteps(1 / 20f);
+            stage.ticks(helper, 3);
+            x = replica.position(new Vector3d()).x - c.x;
+            helper.assertTrue(Math.abs(x - 4) < 0.01, "and held there: " + x);
+        } finally {
+            NeoForge.EVENT_BUS.unregister(listener);
+        }
+        helper.succeed();
+    }
+
+    /** Its own body sent while it was its own — come into its view in a car — is a replica once let go. */
+    @GameTest(template = "empty", batch = "minebox3d_predicted", timeoutTicks = 100)
+    @PrefixGameTestTemplate(false)
+    public static void itsOwnBodySentWhileItsOwnIsAReplicaOnceLetGo(GameTestHelper helper) {
+        try (Stage stage = new Stage(helper)) {
+            Vec3 c = stage.centre;
+            Body own = stage.physics.createBody(
+                    new BodyDef().type(BodyType.DYNAMIC).position(c.x + 1, c.y + 0.4, c.z));
+            own.createShape(new ShapeDef().density(100), Geometry.Box.of(0.4f, 0.4f, 0.4f));
+            LevelBodies.setNeedsTerrain(own, false);
+            stage.predictor.own = own;
+            stage.spawn(5, c.x + 1, c.y + 0.4, c.z, OWN_TAG);
+            stage.ticks(helper, 5);
+            stage.state(5, c.x + 4, c.y + 0.4, c.z, stage.physics.ticks() - 2);
+            Predicting again = new Predicting(c);
+            again.own = own;
+            stage.physics.sync().setPredictor(again);
+            helper.assertTrue(stage.physics.sync().replica(5) == null, "still its own to the next that claims it");
+            stage.physics.sync().setPredictor(null);
+            own.destroy();
+            Body replica = stage.physics.sync().replica(5);
+            helper.assertTrue(replica != null, "a replica once let go");
+            double x = replica.position(new Vector3d()).x - c.x;
+            helper.assertTrue(Math.abs(x - 4) < 0.01, "where the server last said: " + x);
         }
         helper.succeed();
     }

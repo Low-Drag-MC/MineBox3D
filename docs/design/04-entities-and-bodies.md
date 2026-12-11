@@ -567,3 +567,20 @@ EntityStudio 58-3b review（两个只读 opus 并行）里原生扫掠的一高�
   - 测试只有上限、没有正面对照：楔住的情形以后要是不再出现（代理没建、推人被关），它照样绿。现在不是假绿，修之前是 314 m/s。
   - 余量偏窄：8 对实测 5.2。
   - 每一对多走一遍 `otherBody(j)`（两遍变三遍）。
+
+## 25. 客户端预测过的刚体，不再预测后没有副本（2026-12-11，EntityStudio doc 80 跑车）
+
+- 现象：EntityStudio 物理跑车，开过一次、下车后，这个客户端上车没有碰撞了——人能走进车里、站不上去；服务端那边玩家的代理还在，车被人挤着走（1.5 秒 1.7 m）。没开过的车一切正常。
+- 原因：预测者（`SyncedBodies.Predictor`，ES 的物理后端）认出自己的刚体后，那个刚体在客户端不建副本：开始预测前就有的副本直接销毁（`dropOwnReplica`），预测期间发来的 Spawn 直接跳过。预测者换掉 / 设成 null 时没有任何东西把副本建回来，服务端也只在刚体第一次进视野或形状变了时才发 Spawn ⇒ 下车后这个客户端再也没有这辆车的副本。§20 的「换了预测者也从发过来的都有谁里重新认出」只管认出，不管放回。
+- 修（只改客户端，不改网络包）：
+  - 自己的刚体的副本不销毁，**停用**（`Body.setEnabled(false)`：不参加模拟、不碰撞、查询也找不到）后留着（`ownReplica`），对外照旧发 `SyncedBodyEvent.Removed`；预测期间发来的 Spawn 也照样建好再停用。
+  - 预测期间：状态包里它的最新状态记下（`ownState`），`Tuning` 改到留着的副本上；Removal 就真的销毁；同一个刚体再 Spawn 就换成新的。
+  - `setPredictor` 换了之后，上一个认领的刚体新的不认 ⇒ 启用、瞬移到服务端最后说的位置（不插值）、速度取那个状态、清空队列、放回副本表，发 `SyncedBodyEvent.Added`；新的认领同一个 ⇒ 什么都不动。
+  - 停用的刚体：回滚每 tick 只记「启用的」，所以收起之后不再进历史；收起前 20 tick 内记过的，重算时会被还原、记录、加画面误差（`LevelRewind.resimulate` 的 `inside` 按历史取、不看启用），停用的刚体上这些都不起作用，放回时又直接瞬移，无害。它是运动学的、不要地形、不被实体推，地形流和代理也不碰它。
+- 测试：`PredictedReplicaGameTest` 加两个——`itsOwnBodyLetGoIsAReplicaAgainWhereTheServerLastSaid`（先有副本再来预测者 = 上车的情形：放手后副本回来、在服务端最后说的位置、发了 Added、运动学且启用、跟随时停在那里）、`itsOwnBodySentWhileItsOwnIsAReplicaOnceLetGo`（预测期间才发来的 = 开着车进视野：换一个认领同一个的预测者时仍然没有副本，放手后有）。修之前两个都红在「放手后有副本」。GameTest 115/115、JUnit 229、MP 3/3（69 项）。EntityStudio 示例里真客户端走一遍：开过再下车，副本回来，走进车头被挡住、能站上车顶（修之前人走进车里、车被推走 1.69 m）。
+- review（独立只读，opus）：没有高 / 中。所有路径（null→P、P→null、P→P' 同一个、P→P' 不同的；预测期间的 Removal / 重发 Spawn / Tuning / 状态；世界关掉）上 `ownId` / `ownReplica` / `ownState` / `replicas` 的关系都对；ES 下车的顺序（先关预测 = 副本回来、再销毁自己的刚体，中间不走物理步）没问题。修了的（都是这次改动留的文档错）：`SyncedBodyEvent` 的 Added / Removed 文档没提「收起 / 放回」（同一个 `Body` 会先 Removed 再 Added）；`ownId` 字段文档还写「没有副本」；上面关于回滚的那句原来写成「只记、只停启用的」，不准。低（记下，不修）：
+  - 放回时如果收起之后一个状态都没来（`ownState` 为空），收起那一刻队列里还没吃掉的最多 3 个状态被清掉，副本停在收起时的位置；刚体之后不动服务端就不再发。要上车后一两 tick 内就下车、而车当时在动才会碰上。
+  - 调试画刚体的（`PhysicsDebugRenderer`、`Playground`、`ShowcaseRenderer`）不跳过停用的：开车期间上车那个位置有个不动的车框。只影响调试。
+  - EntityStudio `PhysicsBackendGameTest.itsPredictingCopyRunsItsFramesAgainFromTheServersWord` 往服务端关卡的物理里塞了一个「自己的」Spawn（没有形状）；现在它会被建出来收起、预测者走后放回、没人删，留在 GameTest 关卡里。没有形状，无害，是测试残留。
+  - 物理后端的玩家（ES 物理角色）上车时，自己的胶囊预测结束、胶囊的副本放回，到服务端的 Removal 到之前会有一个运动学胶囊；服务端在这个 tick 末尾发 Removal、下一 tick 开头才发骑乘包，通常 0 tick、最多约 1 tick。
+  - 测试缺口：没断言收起的副本真的不在模拟里（去掉 `setEnabled(false)` 两个测试照样绿）；预测期间 Removal 后不该回来、P→P' 换了别的刚体、预测期间的 Tuning / 重发 Spawn 没测；「放回后停在那里」只跑了一次 `beforeSteps`、状态速度是 0，偏弱。

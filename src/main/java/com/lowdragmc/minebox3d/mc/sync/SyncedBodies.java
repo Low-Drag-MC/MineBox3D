@@ -123,7 +123,10 @@ public final class SyncedBodies {
         /** The tick of this client's physics its frame {@code frame} ran in; {@link Long#MIN_VALUE} if not known. */
         long localTickOf(int frame);
 
-        /** Whether the synced body so tagged and named is its own: no replica is made of it. */
+        /**
+         * Whether the synced body so tagged and named is its own: it has no replica while it is, and has one again once
+         * nothing claims it.
+         */
         boolean isOwn(long tag, @Nullable String name);
 
         /**
@@ -166,8 +169,17 @@ public final class SyncedBodies {
 
     @Nullable
     private Predictor predictor;
-    /** The network number of the predictor's own body, which has no replica; -1 for none */
+    /** The network number of the predictor's own body, whose replica is put away ({@link #ownReplica}); -1 for none */
     private int ownId = -1;
+    /**
+     * The replica of the predictor's own body, out of the simulation and kept up with the server's word: what stands for
+     * it again once nothing claims it (a car got out of), as the server sent it once and does not again. Null with none.
+     */
+    @Nullable
+    private Body ownReplica;
+    /** The server's last state of the predictor's own body; null while none came since its replica was put away */
+    @Nullable
+    private BodySyncPayload.State ownState;
 
     /** How a body the server sent is told apart: what a predictor's {@link Predictor#isOwn} is asked of. */
     private record Sent(long tag, @Nullable String name) {}
@@ -175,7 +187,7 @@ public final class SyncedBodies {
     /**
      * Sets what predicts this client's body — see {@link Predictor}; {@code null} when nothing does. Client only. Its
      * own body is looked for among all the server sent, so one that comes after another (its tree made again) finds it
-     * too.
+     * too; the body the one before claimed and this one does not is a replica again.
      */
     public void setPredictor(@Nullable Predictor predictor) {
         if (this.predictor == predictor) {
@@ -185,6 +197,7 @@ public final class SyncedBodies {
             physics.rewind().unwatch(this.predictor);
         }
         this.predictor = predictor;
+        int was = ownId;
         ownId = -1;
         if (predictor != null) {
             physics.rewind().watch(predictor, predictor::centre);
@@ -194,21 +207,17 @@ public final class SyncedBodies {
                     break;
                 }
             }
-            if (ownId >= 0) {
-                dropOwnReplica(ownId);
-            }
         }
-    }
-
-    /** Its own body, come as a replica before the predictor did: gone, the body here is it (two would push apart). */
-    private void dropOwnReplica(int own) {
-        if (!replicas.containsKey(own)) {
+        if (was == ownId) {
             return;
         }
         List<Event> events = new ArrayList<>();
         List<Body> gone = new ArrayList<>();
         try (PhysicsWorld.Use use = physics.world().use()) {
-            remove(physics.level(), own, events, gone);
+            bringBackOwnReplica(physics.level(), events, gone);
+            if (ownId >= 0) {
+                putAwayOwnReplica(physics.level(), ownId, events, gone);
+            }
             try {
                 for (Event event : events) {
                     NeoForge.EVENT_BUS.post(event);
@@ -221,6 +230,58 @@ public final class SyncedBodies {
                 }
             }
         }
+    }
+
+    /**
+     * Its own body's replica, come before the predictor did: out of the simulation, the body here is it (two would push
+     * apart), and said to have gone.
+     */
+    private void putAwayOwnReplica(Level level, int own, List<Event> events, List<Body> gone) {
+        Body body = replicas.remove(own);
+        if (body == null) {
+            return;
+        }
+        events.add(new SyncedBodyEvent.Removed(level, body, own));
+        putAway(body, gone);
+    }
+
+    /** Out of the simulation, kept as {@link #ownReplica}; the one kept before, if any, destroyed. */
+    private void putAway(Body body, List<Body> gone) {
+        if (ownReplica != null) {
+            gone.add(ownReplica);
+        }
+        Replica r = body.attachment(Replica.class);
+        if (r != null && r.simulated) {
+            simulate(body, r, false);
+        }
+        body.setEnabled(false);
+        ownReplica = body;
+        ownState = null;
+    }
+
+    /** The replica put away for the predictor's own body, back where the server last said, and said to have come. */
+    private void bringBackOwnReplica(Level level, List<Event> events, List<Body> gone) {
+        Body body = ownReplica;
+        BodySyncPayload.State s = ownState;
+        ownReplica = null;
+        ownState = null;
+        Replica r = body == null || !body.isValid() ? null : body.attachment(Replica.class);
+        if (r == null) {
+            return;
+        }
+        if (replicas.containsKey(r.id)) {
+            gone.add(body);
+            return;
+        }
+        body.setEnabled(true);
+        if (s != null) {
+            body.setTransform(s.x(), s.y(), s.z(), new Quaternionf(s.qx(), s.qy(), s.qz(), s.qw()).normalize());
+            r.take(s);
+        }
+        r.queue.clear();
+        r.coasting = 0;
+        replicas.put(r.id, body);
+        events.add(new SyncedBodyEvent.Added(level, body, r.id));
     }
 
     @Nullable
@@ -391,16 +452,23 @@ public final class SyncedBodies {
                 sent.remove(id);
                 if (id == ownId) {
                     ownId = -1;
+                    forgetOwnReplica(gone);
                 }
             }
             for (BodySyncPayload.Spawn spawn : payload.spawns()) {
                 remove(level, spawn.id(), events, gone);
                 sent.put(spawn.id(), new Sent(spawn.tag(), spawn.name()));
+                Body body = build(world, spawn, categories);
                 if (predictor != null && predictor.isOwn(spawn.tag(), spawn.name())) {
-                    ownId = spawn.id(); // its own: the body here is it
+                    // its own: the body here is it, and the replica waits till it is not
+                    ownId = spawn.id();
+                    if (body != null) {
+                        putAway(body, gone);
+                    } else {
+                        forgetOwnReplica(gone);
+                    }
                     continue;
                 }
-                Body body = build(world, spawn, categories);
                 if (body != null) {
                     replicas.put(spawn.id(), body);
                     events.add(new SyncedBodyEvent.Added(level, body, spawn.id()));
@@ -408,7 +476,7 @@ public final class SyncedBodies {
             }
             // how a body moves besides its mass, changed: on the replica as it is, simulated here from now on by it
             for (BodySyncPayload.Tuning tuning : payload.tunings()) {
-                Body body = replicas.get(tuning.id());
+                Body body = tuning.id() == ownId ? ownReplica : replicas.get(tuning.id());
                 Replica replica = body == null ? null : body.attachment(Replica.class);
                 if (replica != null && tuning.dynamics().isUsable()) {
                     replica.dynamics = tuning.dynamics();
@@ -426,6 +494,7 @@ public final class SyncedBodies {
                     continue;
                 }
                 if (state.id() == ownId) {
+                    ownState = state;
                     Body own = predictor == null ? null : predictor.ownBody();
                     if (own != null && own.isValid() && local != Long.MIN_VALUE) {
                         know(local, own, state);
@@ -525,6 +594,15 @@ public final class SyncedBodies {
             events.add(new SyncedBodyEvent.Removed(level, body, id));
             gone.add(body);
         }
+    }
+
+    /** The predictor's own body gone from the server, or not to be had: nothing to bring back. */
+    private void forgetOwnReplica(List<Body> gone) {
+        if (ownReplica != null) {
+            gone.add(ownReplica);
+        }
+        ownReplica = null;
+        ownState = null;
     }
 
     /**
