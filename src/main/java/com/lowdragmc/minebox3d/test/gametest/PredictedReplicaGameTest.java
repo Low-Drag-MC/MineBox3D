@@ -16,6 +16,7 @@ import com.lowdragmc.minebox3d.physics.RevoluteJointDef;
 import com.lowdragmc.minebox3d.physics.ShapeDef;
 import com.lowdragmc.minebox3d.physics.WorldDef;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.function.Consumer;
 import net.minecraft.core.BlockPos;
@@ -141,6 +142,11 @@ public final class PredictedReplicaGameTest {
         }
 
         void spawn(int id, BodySyncPayload.State state, long tag, BodySyncPayload.Dynamics dynamics) {
+            spawn(id, state, tag, dynamics, new long[0]);
+        }
+
+        /** ... letting through the entities tagged {@code more} as well. */
+        void spawn(int id, BodySyncPayload.State state, long tag, BodySyncPayload.Dynamics dynamics, long[] more) {
             var shape = new BodySyncPayload.SyncedShape(
                     BOX,
                     new float[] {0.4f, 0.4f, 0.4f, 0, 0, 0, 0, 0, 0, 1},
@@ -155,12 +161,28 @@ public final class PredictedReplicaGameTest {
             physics.sync()
                     .apply(new BodySyncPayload(
                             List.of(new BodySyncPayload.Spawn(
-                                    id, "crate", 0, tag, 0, List.of(shape), state, dynamics, new Vector3f())),
+                                    id, "crate", 0, tag, 0, more, List.of(shape), state, dynamics, new Vector3f())),
                             List.of(),
                             new int[0],
                             false,
                             physics.ticks(),
                             BodySyncPayload.NO_FRAME));
+        }
+
+        /** The server's word that a body's tags changed. */
+        void retag(int id, long tag, long... more) {
+            physics.sync()
+                    .apply(new BodySyncPayload(
+                            List.of(),
+                            List.of(),
+                            new int[0],
+                            false,
+                            physics.ticks(),
+                            BodySyncPayload.NO_FRAME,
+                            List.of(),
+                            0,
+                            List.of(),
+                            List.of(new BodySyncPayload.Retag(id, tag, 0, more))));
         }
 
         void state(int id, double x, double y, double z, long tick) {
@@ -203,6 +225,63 @@ public final class PredictedReplicaGameTest {
             helper.assertTrue(far.position(new Vector3d()).y > c.y + 2.9, "where the server last said");
         }
         helper.succeed();
+    }
+
+    /**
+     * What the server's bodies let through (doc 04 §27) is told on the replica as it is, and on the predictor's own body
+     * — with its spawn, when it changes, and when a predictor claims it later — whose own tags stay its maker's.
+     */
+    @GameTest(template = "empty", batch = "minebox3d_predicted", timeoutTicks = 100)
+    @PrefixGameTestTemplate(false)
+    public static void whomABodyLetsThroughReachesItsReplicaAndThePredictorsOwn(GameTestHelper helper) {
+        try (Stage stage = new Stage(helper)) {
+            Vec3 c = stage.centre;
+            // a replica of another body: retagged where it is, not made again
+            stage.spawn(2, c.x + 3, c.y + 3, c.z, 0);
+            Body replica = stage.physics.sync().replica(2);
+            stage.retag(2, 0, 7);
+            helper.assertTrue(stage.physics.sync().replica(2) == replica, "the same replica");
+            helper.assertTrue(Arrays.equals(replica.moreIgnoredTags(), new long[] {7}), "letting 7 through");
+            // the predictor's own body here, with its maker's tags
+            Body own = ownBody(stage, c);
+            stage.predictor.own = own;
+            stage.spawn(1, Stage.state(1, c.x, c.y + 3, c.z), OWN_TAG, dynamics(), new long[] {5});
+            helper.assertTrue(Arrays.equals(own.moreIgnoredTags(), new long[] {5}), "with its spawn");
+            stage.retag(1, OWN_TAG, 5, 6);
+            helper.assertTrue(Arrays.equals(own.moreIgnoredTags(), new long[] {5, 6}), "and when it changes");
+            helper.assertTrue(own.tag() == OWN_TAG && own.ignoredTag() == 99, "its own tags its maker's");
+            // let go, then claimed by another predictor: its body is told what the replica was
+            stage.physics.sync().setPredictor(null);
+            Body again = ownBody(stage, c);
+            Predicting next = new Predicting(stage.centre);
+            next.own = again;
+            stage.physics.sync().setPredictor(next);
+            helper.assertTrue(
+                    Arrays.equals(again.moreIgnoredTags(), new long[] {5, 6}), "a body claiming it later too");
+            Body remade = ownBody(stage, c);
+            next.own = remade;
+            stage.physics.sync().beforeSteps(1 / 20f);
+            helper.assertTrue(Arrays.equals(remade.moreIgnoredTags(), new long[] {5, 6}), "its body made again too");
+            Predicting third = new Predicting(stage.centre);
+            third.own = ownBody(stage, c);
+            stage.physics.sync().setPredictor(third);
+            stage.physics.sync().beforeSteps(1 / 20f);
+            helper.assertTrue(
+                    Arrays.equals(third.own.moreIgnoredTags(), new long[] {5, 6}),
+                    "and another predictor of it, straight after");
+        }
+        helper.succeed();
+    }
+
+    private static Body ownBody(Stage stage, Vec3 c) {
+        Body own = stage.physics.createBody(new BodyDef().type(BodyType.DYNAMIC).position(c.x, c.y + 6, c.z));
+        own.createShape(new ShapeDef(), Geometry.Box.of(0.4f, 0.4f, 0.4f));
+        own.setTags(OWN_TAG, 99);
+        return own;
+    }
+
+    private static BodySyncPayload.Dynamics dynamics() {
+        return new BodySyncPayload.Dynamics(40, 0, 0, 0, new float[] {4, 0, 0, 0, 4, 0, 0, 0, 4}, true);
     }
 
     @GameTest(template = "empty", batch = "minebox3d_predicted", timeoutTicks = 100)

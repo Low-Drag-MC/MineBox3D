@@ -8,10 +8,10 @@ import org.jetbrains.annotations.Nullable;
 
 /**
  * <b>What one body wants from a level's physics</b>: terrain streamed in around it, entities standing in it as proxies
- * that push it, a copy on the clients of the players near it, an entity it never meets. Unless set, a dynamic body
+ * that push it, a copy on the clients of the players near it, the entities it never meets. Unless set, a dynamic body
  * wants terrain and proxies and other bodies neither, and no body is copied to clients; a mod sets it per body, so mods
  * never overrule each other (design doc {@code 03-threading-and-api.md} §6.5). Kept on the body
- * ({@link Body#attachment}, {@link Body#ignoredTag}); read on the thread using the world.
+ * ({@link Body#attachment}, {@link Body#ignoredTag}, {@link Body#moreIgnoredTags}); read on the thread using the world.
  */
 public final class LevelBodies {
 
@@ -71,15 +71,28 @@ public final class LevelBodies {
      * The entity this body never meets, {@code null} for none (design doc {@code 04-entities-and-bodies.md} §17): the
      * entity's proxy does not touch it, the entity's own moves pass through it, and it is not the entity's base — a
      * ragdoll and the entity it is the body of, whose box would push it out of itself. Every other entity meets it as
-     * its filter says. Its copies on clients ({@link #setSynced}) never meet the entity either. One entity per body.
+     * its filter says. Its copies on clients ({@link #setSynced}) never meet the entity either. The entity a body is
+     * part of; more are let through with {@link #ignoreEntity}.
      */
     public static void setIgnoredEntity(Body body, @Nullable Entity entity) {
         body.setIgnoredTag(entity == null ? 0 : EntityShapes.tagOf(entity));
     }
 
-    /** Whether this body never meets {@code entity} ({@link #setIgnoredEntity}). */
+    /**
+     * Another entity this body never meets, besides {@link #setIgnoredEntity}'s, by the same rules: its proxy does not
+     * touch it, its own moves pass through it, it does not stand on it, and the copies on clients never meet it either
+     * (design doc {@code 04-entities-and-bodies.md} §27) — a car's body letting through a player climbing in. Not saved;
+     * an entity that leaves stays on the list, harmless, until taken back. One list, not counted: whoever takes an
+     * entity back takes it back for every caller that let it through.
+     *
+     * @param ignore false takes it back
+     */
+    public static void ignoreEntity(Body body, Entity entity, boolean ignore) {
+        body.ignoreTag(EntityShapes.tagOf(entity), ignore);
+    }
+
+    /** Whether this body never meets {@code entity} ({@link #setIgnoredEntity} or {@link #ignoreEntity}). */
     public static boolean ignores(Body body, Entity entity) {
-        long ignored = body.ignoredTag();
-        return ignored != 0 && ignored == EntityShapes.tagOf(entity);
+        return body.ignores(EntityShapes.tagOf(entity));
     }
 }

@@ -177,6 +177,14 @@ public final class SyncedBodies {
      */
     @Nullable
     private Body ownReplica;
+    /**
+     * What the server's body {@link #ownId} last let through, and the body here it was put on: a predictor's body made
+     * again, or another predictor of the same body, is told it too, as the server says it only when it changes.
+     */
+    private long[] ownLetThrough = new long[0];
+
+    @Nullable
+    private Body letThroughOn;
     /** The server's last state of the predictor's own body; null while none came since its replica was put away */
     @Nullable
     private BodySyncPayload.State ownState;
@@ -243,6 +251,23 @@ public final class SyncedBodies {
         }
         events.add(new SyncedBodyEvent.Removed(level, body, own));
         putAway(body, gone);
+        letThroughAsTheServerSays(body.moreIgnoredTags());
+    }
+
+    /**
+     * The entities the server's body lets through, on the predictor's own body here: whom another player's ability has
+     * it let through (a passenger climbing in past the driver's car) is told only to the server and that player's
+     * client, and this one's body would push them. Its own tag and own entity are its maker's; only the more
+     * ({@link Body#ignoreTag}, doc 04 §27). Taken from the replica it replaces, so until the server next retags the body
+     * it can still hold what this client's own code had told the replica.
+     */
+    private void letThroughAsTheServerSays(long[] moreIgnoredTags) {
+        ownLetThrough = moreIgnoredTags;
+        Body own = predictor == null ? null : predictor.ownBody();
+        letThroughOn = own;
+        if (own != null && own.isValid()) {
+            own.setMoreIgnoredTags(moreIgnoredTags);
+        }
     }
 
     /** Out of the simulation, kept as {@link #ownReplica}; the one kept before, if any, destroyed. */
@@ -304,7 +329,7 @@ public final class SyncedBodies {
         if (!NativeLibrary.isLoaded()) {
             return;
         }
-        var registrar = event.registrar("8").optional();
+        var registrar = event.registrar("9").optional();
         registrar.playToClient(
                 BodySyncPayload.TYPE,
                 BodySyncPayload.CODEC,
@@ -467,6 +492,7 @@ public final class SyncedBodies {
                     } else {
                         forgetOwnReplica(gone);
                     }
+                    letThroughAsTheServerSays(spawn.moreIgnoredTags());
                     continue;
                 }
                 if (body != null) {
@@ -483,6 +509,20 @@ public final class SyncedBodies {
                     if (replica.simulated) {
                         tuning.dynamics().moveAs(body);
                     }
+                }
+            }
+            // what a body meets, changed: on the replica as it is, its touching pairs let go and found again
+            for (BodySyncPayload.Retag retag : payload.retags()) {
+                Body body = retag.id() == ownId ? ownReplica : replicas.get(retag.id());
+                if (body != null && body.isValid()) {
+                    body.setTags(retag.tag(), retag.ignoredTag(), retag.moreIgnoredTags());
+                }
+                if (retag.id() == ownId) {
+                    letThroughAsTheServerSays(retag.moreIgnoredTags());
+                }
+                Sent was = sent.get(retag.id());
+                if (was != null) {
+                    sent.put(retag.id(), new Sent(retag.tag(), was.name()));
                 }
             }
             // the predictor's tick for what the server's tick ran of its frames: what the states are held against
@@ -563,8 +603,7 @@ public final class SyncedBodies {
             LevelBodies.setPushedByEntities(body, false);
             // what the server's body never meets — an entity's tag is its id, the same on both sides; set before the
             // shapes, so none has pairs to find again
-            body.setTag(spawn.tag());
-            body.setIgnoredTag(spawn.ignoredTag());
+            body.setTags(spawn.tag(), spawn.ignoredTag(), spawn.moreIgnoredTags());
             for (BodySyncPayload.SyncedShape shape : spawn.shapes()) {
                 ShapeDef def = new ShapeDef().sensor(shape.sensor());
                 def.filter.set(new Filter(
@@ -616,6 +655,9 @@ public final class SyncedBodies {
         Quaternionf rotation = new Quaternionf();
         Vec3 centre = predictor == null ? null : predictor.centre();
         Body own = predictor == null ? null : predictor.ownBody();
+        if (ownId >= 0 && own != letThroughOn) {
+            letThroughAsTheServerSays(ownLetThrough);
+        }
         for (Body body : replicas.values()) {
             Replica r = body.isValid() ? body.attachment(Replica.class) : null;
             if (r == null) {
@@ -840,6 +882,8 @@ public final class SyncedBodies {
          * ({@link Synced#motion})
          */
         final Int2IntOpenHashMap knownMotion = new Int2IntOpenHashMap();
+        /** network id → the {@link Body#tagsRevision} it was sent */
+        final Int2IntOpenHashMap knownTags = new Int2IntOpenHashMap();
         /** what it should see this tick */
         final Int2ObjectOpenHashMap<Body> visible = new Int2ObjectOpenHashMap<>();
         /** how many of the collision category ids it has been sent, which its spawns' filters are read by */
@@ -859,6 +903,7 @@ public final class SyncedBodies {
             List<BodySyncPayload.Spawn> spawns = null;
             List<BodySyncPayload.State> states = null;
             List<BodySyncPayload.Tuning> tunings = null;
+            List<BodySyncPayload.Retag> retags = null;
             Vector3d at = new Vector3d();
             for (var it = known.int2IntEntrySet().fastIterator(); it.hasNext(); ) {
                 var entry = it.next();
@@ -866,6 +911,7 @@ public final class SyncedBodies {
                 if (body == null || revision(body) != entry.getIntValue()) {
                     (removals == null ? removals = new IntArrayList() : removals).add(entry.getIntKey());
                     knownMotion.remove(entry.getIntKey());
+                    knownTags.remove(entry.getIntKey());
                     it.remove();
                 }
             }
@@ -877,7 +923,13 @@ public final class SyncedBodies {
                     (spawns == null ? spawns = new ArrayList<>() : spawns).add(spawn(id, body, s, own));
                     known.put(id, revision(body));
                     knownMotion.put(id, s.motion);
+                    knownTags.put(id, body.tagsRevision());
                     continue;
+                }
+                if (body.tagsRevision() != knownTags.get(id)) {
+                    knownTags.put(id, body.tagsRevision());
+                    (retags == null ? retags = new ArrayList<>() : retags)
+                            .add(new BodySyncPayload.Retag(id, body.tag(), body.ignoredTag(), body.moreIgnoredTags()));
                 }
                 if (s.motion != knownMotion.get(id) && body.type() == BodyType.DYNAMIC) {
                     knownMotion.put(id, s.motion);
@@ -895,7 +947,7 @@ public final class SyncedBodies {
                 }
             }
             visible.clear();
-            if (removals == null && spawns == null && states == null && tunings == null) {
+            if (removals == null && spawns == null && states == null && tunings == null && retags == null) {
                 return null;
             }
             // after the spawns read their filters: any id one of them is in has been registered by now
@@ -912,7 +964,8 @@ public final class SyncedBodies {
                     frame,
                     tunings == null ? List.of() : tunings,
                     categoriesFrom,
-                    categories);
+                    categories,
+                    retags == null ? List.of() : retags);
         }
 
         /** {@code state} for the client predicting {@code own}: less the joints {@code own} holds this body by. */
@@ -973,6 +1026,7 @@ public final class SyncedBodies {
                     body.userData(),
                     body.tag(),
                     body.ignoredTag(),
+                    body.moreIgnoredTags(),
                     shapes,
                     seenBy(s.state, body, own),
                     dynamics,

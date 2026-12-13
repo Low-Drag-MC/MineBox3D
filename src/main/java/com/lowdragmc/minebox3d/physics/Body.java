@@ -2,6 +2,7 @@ package com.lowdragmc.minebox3d.physics;
 
 import com.lowdragmc.minebox3d.internal.B3;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import org.jetbrains.annotations.ApiStatus;
@@ -52,11 +53,16 @@ public final class Body {
     private final long userData;
     private int shapesRevision;
     private int massRevision;
+    private int tagsRevision;
     private boolean destroyed;
     /** disabled by its maker; parked ({@link #setParked}): enabled in Box3D only when neither */
     private boolean disabled, parked;
     /** {@link #setTag}, {@link #setIgnoredTag}: kept on this side, as sent */
     private long tag, ignoredTag;
+    /** {@link #ignoreTag}: kept on this side, as sent; never holds a 0 or the same tag twice */
+    private long[] moreIgnoredTags = NO_TAGS;
+
+    private static final long[] NO_TAGS = new long[0];
 
     Body(PhysicsWorld world, long id, BodyDef def) {
         this.world = world;
@@ -100,8 +106,8 @@ public final class Body {
 
     /**
      * A number that changes whenever one of the body's shapes is added, removed, given a new geometry or a new filter,
-     * or the body's tags change — so whoever copies the shapes elsewhere (the network sync) knows when to copy them
-     * again.
+     * or its own {@link #tag} changes — so whoever copies the shapes elsewhere (the network sync) knows when to copy
+     * them again.
      */
     public int shapesRevision() {
         return shapesRevision;
@@ -109,6 +115,14 @@ public final class Body {
 
     void shapesChanged() {
         shapesRevision++;
+    }
+
+    /**
+     * A number that changes whenever the tags the body never meets change ({@link #setIgnoredTag}, {@link #ignoreTag})
+     * — so whoever copies it elsewhere tells the copy, which keeps its shapes (doc 04 §27).
+     */
+    public int tagsRevision() {
+        return tagsRevision;
     }
 
     /**
@@ -1131,7 +1145,7 @@ public final class Body {
      * tags leave it clear.
      */
     public void setTag(long tag) {
-        setTags(tag, ignoredTag);
+        changeTags(tag, ignoredTag, moreIgnoredTags);
     }
 
     /** The tag of the bodies this one never meets; 0 for none. */
@@ -1146,19 +1160,98 @@ public final class Body {
      * {@link ShapeDef#enableCustomFiltering}; pairs already touching are let go. 0 for none.
      */
     public void setIgnoredTag(long tag) {
-        setTags(this.tag, tag);
+        changeTags(this.tag, tag, moreIgnoredTags);
     }
 
-    private void setTags(long tag, long ignoredTag) {
+    /**
+     * Tags of more bodies this one never meets, besides {@link #ignoredTag} — a car's body letting through the
+     * players climbing in, as well as its own entity's proxy. The same rules as {@link #setIgnoredTag}.
+     *
+     * @param ignore false takes it back
+     */
+    public void ignoreTag(long tag, boolean ignore) {
+        if (tag == 0L) {
+            return;
+        }
+        int at = indexOf(moreIgnoredTags, tag);
+        if (ignore == (at >= 0)) {
+            return;
+        }
+        long[] more;
+        if (ignore) {
+            more = Arrays.copyOf(moreIgnoredTags, moreIgnoredTags.length + 1);
+            more[more.length - 1] = tag;
+        } else {
+            more = new long[moreIgnoredTags.length - 1];
+            System.arraycopy(moreIgnoredTags, 0, more, 0, at);
+            System.arraycopy(moreIgnoredTags, at + 1, more, at, more.length - at);
+        }
+        changeTags(this.tag, ignoredTag, more);
+    }
+
+    /** {@link #ignoreTag}'s tags, a copy, in the order they were given. */
+    public long[] moreIgnoredTags() {
+        return moreIgnoredTags.clone();
+    }
+
+    /** All of {@link #ignoreTag}'s tags at once; 0s and repeats are left out. */
+    public void setMoreIgnoredTags(long... tags) {
+        setTags(this.tag, ignoredTag, tags);
+    }
+
+    /**
+     * All the tags at once, as a copy elsewhere is told them: one change, where three setters would let the pairs go
+     * and find them again up to three times. 0s and repeats among {@code more} are left out.
+     */
+    public void setTags(long tag, long ignoredTag, long... more) {
+        long[] kept = NO_TAGS;
+        for (long other : more) {
+            if (other != 0L && indexOf(kept, other) < 0) {
+                kept = Arrays.copyOf(kept, kept.length + 1);
+                kept[kept.length - 1] = other;
+            }
+        }
+        changeTags(tag, ignoredTag, kept);
+    }
+
+    /** Whether this body never meets the bodies tagged {@code tag}: {@link #ignoredTag} or one of the more. */
+    public boolean ignores(long tag) {
+        return tag != 0L && (tag == ignoredTag || indexOf(moreIgnoredTags, tag) >= 0);
+    }
+
+    private static int indexOf(long[] tags, long tag) {
+        for (int i = 0; i < tags.length; i++) {
+            if (tags[i] == tag) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    /** {@code more} without 0s or repeats. */
+    private void changeTags(long tag, long ignoredTag, long[] more) {
         world.enter();
         try {
             checkValid();
-            if (tag != this.tag || ignoredTag != this.ignoredTag) {
-                B3.bodySetTags(world.id, id, tag, ignoredTag);
+            if (tag != this.tag || ignoredTag != this.ignoredTag || !Arrays.equals(more, moreIgnoredTags)) {
+                long[] all;
+                if (ignoredTag == 0L) {
+                    all = more;
+                } else {
+                    all = new long[more.length + 1];
+                    all[0] = ignoredTag;
+                    System.arraycopy(more, 0, all, 1, more.length);
+                }
+                B3.bodySetTags(world.id, id, tag, all);
+                // a new tag of its own is copied as a new body is: a client finds by it the body it predicts
+                if (tag != this.tag) {
+                    shapesChanged();
+                } else {
+                    tagsRevision++;
+                }
                 this.tag = tag;
                 this.ignoredTag = ignoredTag;
-                // what it meets, as a new filter is: whoever copies it elsewhere copies it again
-                shapesChanged();
+                this.moreIgnoredTags = more.length == 0 ? NO_TAGS : more;
             }
         } finally {
             world.exit();

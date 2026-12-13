@@ -696,8 +696,8 @@ public final class B3 {
     /** Bit {@code i * count + j} set = bodies i and j do not collide. */
     public static native void pairTableSetBits(int world, int table, int[] words);
 
-    /** A body's tags: what it is, and the tag of the bodies it never meets; 0 for none of either. */
-    public static native void bodySetTags(int world, long body, long tag, long ignored);
+    /** A body's tags: what it is (0 for nothing), and the tags of the bodies it never meets (0s left out). */
+    public static native void bodySetTags(int world, long body, long tag, long[] ignored);
 
     public static native void pairTableDestroy(int world, int table);
 

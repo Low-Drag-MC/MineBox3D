@@ -1036,8 +1036,8 @@ public final class PhysicsWorld implements AutoCloseable {
 
     /**
      * {@link #sweepBox(double, double, double, Quaternionfc, float, float, float, float, float, float, QueryFilter, boolean, Body, BoxSweep)}
-     * for a box that is something ({@link Body#setTag}): the bodies that never meet it ({@link Body#setIgnoredTag}) are
-     * not met either — an entity's own ragdoll, to the entity's mover. 0 is nothing.
+     * for a box that is something ({@link Body#setTag}): the bodies that never meet it ({@link Body#ignores}) are not
+     * met either — an entity's own ragdoll, to the entity's mover. 0 is nothing.
      */
     public boolean sweepBox(
             double x,
@@ -1092,8 +1092,8 @@ public final class PhysicsWorld implements AutoCloseable {
 
     /**
      * {@link #castShapeClosest(Geometry, double, double, double, Quaternionfc, float, float, float, QueryFilter, CastResult)}
-     * for something ({@link Body#setTag}): the bodies that never meet it ({@link Body#setIgnoredTag}) are passed
-     * through — an entity's own ragdoll, to the ground query its mover stands by. 0 is nothing.
+     * for something ({@link Body#setTag}): the bodies that never meet it ({@link Body#ignores}) are passed through — an
+     * entity's own ragdoll, to the ground query its mover stands by. 0 is nothing.
      */
     public boolean castShapeClosest(
             Geometry geometry,
@@ -1117,7 +1117,7 @@ public final class PhysicsWorld implements AutoCloseable {
             hit.clear(this);
             for (int i = 0; i < count; i++) {
                 Body body = scratchHits.body(i);
-                if (body != null && body.ignoredTag() == tag) {
+                if (body != null && body.ignores(tag)) {
                     continue;
                 }
                 System.arraycopy(scratchHits.doubles, i * CastHits.DOUBLES, hit.doubles, 0, CastHits.DOUBLES);

@@ -21,12 +21,13 @@ typedef struct mb3_pair_table
 	uint32_t* bits; // count × count, row by row: set = the pair does not collide
 } mb3_pair_table;
 
-// A body's tags: what it is, and what it never meets — 0 for none of either
+// A body's tags: what it is (0 for nothing), and the tags of the bodies it never meets
 typedef struct mb3_body_tags
 {
 	b3BodyId body; // whose: a body destroyed and its index reused reads as untagged
 	uint64_t tag;
-	uint64_t ignored;
+	uint64_t* ignored; // none of them 0; NULL when there are none. Owned by the slot, whichever body it now names
+	int ignoredCount;
 } mb3_body_tags;
 
 typedef struct mb3_world_pairs
@@ -53,13 +54,29 @@ static const mb3_body_tags* mb3_tags_of( const mb3_world_pairs* pairs, b3BodyId 
 	return pairs->tags + index;
 }
 
+// Whether a body never meets the bodies tagged tag
+static bool mb3_tags_ignore( const mb3_body_tags* tags, uint64_t tag )
+{
+	if ( tag == 0 )
+	{
+		return false;
+	}
+	for ( int i = 0; i < tags->ignoredCount; ++i )
+	{
+		if ( tags->ignored[i] == tag )
+		{
+			return true;
+		}
+	}
+	return false;
+}
+
 // Whether one of the two ignores what the other is
 static bool mb3_tags_apart( const mb3_world_pairs* pairs, b3BodyId bodyA, b3BodyId bodyB )
 {
 	const mb3_body_tags* a = mb3_tags_of( pairs, bodyA );
 	const mb3_body_tags* b = mb3_tags_of( pairs, bodyB );
-	return a != NULL && b != NULL &&
-		   ( ( a->ignored != 0 && a->ignored == b->tag ) || ( b->ignored != 0 && b->ignored == a->tag ) );
+	return a != NULL && b != NULL && ( mb3_tags_ignore( a, b->tag ) || mb3_tags_ignore( b, a->tag ) );
 }
 
 static bool mb3_pairs_filter( b3ShapeId shapeA, b3ShapeId shapeB, void* context )
@@ -183,6 +200,10 @@ void mb3_pairs_world_destroyed( b3WorldId world )
 	}
 	free( pairs->tables );
 	free( pairs->slots );
+	for ( int i = 0; i < pairs->tagCount; ++i )
+	{
+		free( pairs->tags[i].ignored );
+	}
 	free( pairs->tags );
 	free( pairs );
 	s_worlds[index] = NULL;
@@ -196,11 +217,12 @@ bool mb3_pairs_ignores( b3WorldId world, b3BodyId body, uint64_t tag )
 		return false;
 	}
 	const mb3_body_tags* tags = mb3_tags_of( s_worlds[index], body );
-	return tags != NULL && tags->ignored == tag;
+	return tags != NULL && mb3_tags_ignore( tags, tag );
 }
 
-// A body's tags: what it is, and the tag of the bodies it never meets; 0 for none of either
-MB3_JNI( void, bodySetTags )( JNIEnv* env, jclass type, jint world, jlong body, jlong tag, jlong ignored )
+// A body's tags: what it is (0 for nothing), and the tags of the bodies it never meets — null or empty for none, and a
+// 0 among them is left out
+MB3_JNI( void, bodySetTags )( JNIEnv* env, jclass type, jint world, jlong body, jlong tag, jlongArray ignored )
 {
 	(void)type;
 	b3WorldId worldId = mb3_world( world );
@@ -212,10 +234,37 @@ MB3_JNI( void, bodySetTags )( JNIEnv* env, jclass type, jint world, jlong body, 
 		return;
 	}
 
-	bool tagged = tag != 0 || ignored != 0;
+	int given = ignored == NULL ? 0 : ( *env )->GetArrayLength( env, ignored );
+	uint64_t* list = NULL;
+	int count = 0;
+	if ( given > 0 )
+	{
+		list = malloc( (size_t)given * sizeof( uint64_t ) );
+		if ( list == NULL )
+		{
+			mb3_throw( env, "out of memory for body tags" );
+			return;
+		}
+		( *env )->GetLongArrayRegion( env, ignored, 0, given, (jlong*)list );
+		for ( int i = 0; i < given; ++i )
+		{
+			if ( list[i] != 0 )
+			{
+				list[count++] = list[i];
+			}
+		}
+		if ( count == 0 )
+		{
+			free( list );
+			list = NULL;
+		}
+	}
+
+	bool tagged = tag != 0 || count > 0;
 	mb3_world_pairs* pairs = mb3_world_pairs_of( worldId, tagged );
 	if ( pairs == NULL )
 	{
+		free( list );
 		if ( tagged )
 		{
 			mb3_throw( env, "out of memory for body tags" );
@@ -230,24 +279,28 @@ MB3_JNI( void, bodySetTags )( JNIEnv* env, jclass type, jint world, jlong body, 
 		{
 			return;
 		}
-		int count = b3MaxInt( index + 1, 2 * pairs->tagCount );
-		mb3_body_tags* tags = realloc( pairs->tags, (size_t)count * sizeof( mb3_body_tags ) );
+		int size = b3MaxInt( index + 1, 2 * pairs->tagCount );
+		mb3_body_tags* tags = realloc( pairs->tags, (size_t)size * sizeof( mb3_body_tags ) );
 		if ( tags == NULL )
 		{
+			free( list );
 			mb3_throw( env, "out of memory for body tags" );
 			return;
 		}
-		memset( tags + pairs->tagCount, 0, (size_t)( count - pairs->tagCount ) * sizeof( mb3_body_tags ) );
+		memset( tags + pairs->tagCount, 0, (size_t)( size - pairs->tagCount ) * sizeof( mb3_body_tags ) );
 		pairs->tags = tags;
-		pairs->tagCount = count;
+		pairs->tagCount = size;
 	}
 
 	mb3_body_tags* entry = pairs->tags + index;
 	bool had = B3_ID_EQUALS( entry->body, bodyId );
-	uint64_t wasTag = had ? entry->tag : 0;
-	uint64_t wasIgnored = had ? entry->ignored : 0;
-	*entry = tagged ? (mb3_body_tags){ bodyId, (uint64_t)tag, (uint64_t)ignored } : (mb3_body_tags){ 0 };
-	if ( wasTag != (uint64_t)tag || wasIgnored != (uint64_t)ignored )
+	bool same = had && entry->tag == (uint64_t)tag && entry->ignoredCount == count &&
+				( count == 0 || memcmp( entry->ignored, list, (size_t)count * sizeof( uint64_t ) ) == 0 );
+	bool wasTagged = had && ( entry->tag != 0 || entry->ignoredCount > 0 );
+	// the slot's list is freed whoever's it was: a body destroyed leaves its list to the next body at its index
+	free( entry->ignored );
+	*entry = tagged ? (mb3_body_tags){ bodyId, (uint64_t)tag, list, count } : (mb3_body_tags){ 0 };
+	if ( same == false && ( wasTagged || tagged ) )
 	{
 		mb3_refresh_body( bodyId );
 	}

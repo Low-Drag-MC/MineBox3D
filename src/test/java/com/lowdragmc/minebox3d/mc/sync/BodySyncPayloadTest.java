@@ -79,11 +79,12 @@ class BodySyncPayloadTest {
                                 42,
                                 3,
                                 (1L << 62) | 0xFFFFFFFFL,
+                                new long[] {(1L << 62) | 5, Long.MAX_VALUE},
                                 shapes,
                                 state(7),
                                 mass,
                                 new Vector3f(0.1f, -0.2f, 0.3f)),
-                        new BodySyncPayload.Spawn(8, null, -1, 0, 0, List.of(), state(8), null, null)),
+                        new BodySyncPayload.Spawn(8, null, -1, 0, 0, new long[0], List.of(), state(8), null, null)),
                 List.of(state(3), state(300_000)),
                 new int[] {1, 2, 1_000_000}));
 
@@ -94,6 +95,9 @@ class BodySyncPayloadTest {
         assertEquals(42, crate.userData());
         assertEquals(3, crate.tag());
         assertEquals((1L << 62) | 0xFFFFFFFFL, crate.ignoredTag(), "an entity it never meets, the largest id");
+        assertArrayEquals(
+                new long[] {(1L << 62) | 5, Long.MAX_VALUE}, crate.moreIgnoredTags(), "and the others it ignores");
+        assertArrayEquals(new long[0], read.spawns().get(1).moreIgnoredTags(), "none for the other");
         assertEquals(state(7), crate.state(), "positions in double: millions out, to the last bit");
         List<BodySyncPayload.SyncedShape> got = crate.shapes();
         assertEquals(4, got.size());
@@ -143,6 +147,24 @@ class BodySyncPayloadTest {
         assertFalse(tuned.isEmpty());
         assertTrue(tuned.hasBodies(), "a tuning alone is about a body");
         assertEquals(7, tuned.tunings().getFirst().id());
+        // what a body meets changed: told on its own too (doc 04 §27)
+        BodySyncPayload retagged = roundTrip(new BodySyncPayload(
+                List.of(),
+                List.of(),
+                new int[0],
+                false,
+                0,
+                BodySyncPayload.NO_FRAME,
+                List.of(),
+                0,
+                List.of(),
+                List.of(new BodySyncPayload.Retag(9, 3, 4, new long[] {5, 6}))));
+        assertTrue(retagged.hasBodies(), "a retag alone is about a body");
+        BodySyncPayload.Retag retag = retagged.retags().getFirst();
+        assertEquals(9, retag.id());
+        assertEquals(3, retag.tag());
+        assertEquals(4, retag.ignoredTag());
+        assertArrayEquals(new long[] {5, 6}, retag.moreIgnoredTags());
         assertEquals(0, tuned.tunings().getFirst().dynamics().gravityScale());
         assertEquals(1.5f, tuned.tunings().getFirst().dynamics().angularDamping());
         MassData data = readMass.into(new MassData());
@@ -183,7 +205,7 @@ class BodySyncPayloadTest {
                 ResourceLocation.fromNamespaceAndPath("a_mod", "ragdoll"),
                 ResourceLocation.fromNamespaceAndPath("b_mod", "query/visibility"));
         BodySyncPayload categorised = roundTrip(new BodySyncPayload(
-                List.of(new BodySyncPayload.Spawn(8, null, -1, 0, 0, List.of(), state(8), null, null)),
+                List.of(new BodySyncPayload.Spawn(8, null, -1, 0, 0, new long[0], List.of(), state(8), null, null)),
                 List.of(),
                 new int[0],
                 false,
@@ -224,6 +246,7 @@ class BodySyncPayloadTest {
         buffer.writeLong(0);
         buffer.writeLong(0); // no tags
         buffer.writeLong(0);
+        buffer.writeVarInt(0); // nor more ignored ones
         buffer.writeVarInt(1);
         buffer.writeByte(kind);
         buffer.writeVarInt(numbers);
@@ -260,6 +283,7 @@ class BodySyncPayloadTest {
         for (int i = 0; i < categoryCount; i++) {
             buffer.writeResourceLocation(ResourceLocation.fromNamespaceAndPath("a_mod", "c" + i));
         }
+        buffer.writeVarInt(0); // no retags
         return buffer;
     }
 

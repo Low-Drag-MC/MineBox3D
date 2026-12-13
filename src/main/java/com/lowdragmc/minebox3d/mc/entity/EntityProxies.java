@@ -991,7 +991,7 @@ public final class EntityProxies implements AutoCloseable {
                     && body.type() == BodyType.DYNAMIC
                     && body.attachment(Proxy.class) == null
                     && body != proxy.ignoredBase
-                    && body.ignoredTag() != tag) {
+                    && !body.ignores(tag)) {
                 return true;
             }
         }
@@ -1042,7 +1042,7 @@ public final class EntityProxies implements AutoCloseable {
                     && movableBounds[o + 2] <= maxZ
                     && movableBounds[o + 5] >= minZ
                     && body != proxy.ignoredBase
-                    && body.ignoredTag() != tag) {
+                    && !body.ignores(tag)) {
                 return true;
             }
         }

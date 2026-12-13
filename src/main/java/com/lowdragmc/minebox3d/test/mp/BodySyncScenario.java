@@ -191,18 +191,38 @@ public class BodySyncScenario implements MPScenario {
                         }))
                 .server("now it never meets B", sc -> LevelBodies.setIgnoredEntity(named(sc, TAGGED), sc.player("B")))
                 .allClients(
-                        "it is sent again, never meeting B",
+                        "its replica is told, never meeting B",
                         b -> b.waitUntil("its replica ignores B, not A", ctx -> {
                             Body replica = MpClient.replica(TAGGED);
                             return replica != null
                                     && LevelBodies.ignores(replica, MpClient.player("B"))
                                     && !LevelBodies.ignores(replica, MpClient.player("A"));
                         }))
-                .server("the box that ignores goes", sc -> named(sc, TAGGED).destroy())
+                // more than one (doc 04 §27): A as well, then taken back
+                .server("and A as well", sc -> LevelBodies.ignoreEntity(named(sc, TAGGED), sc.player("A"), true))
                 .allClients(
-                        "and its replica",
-                        b -> b.waitUntil("no replica of it", ctx -> MpClient.replicas(TAGGED)
-                                .isEmpty()))
+                        "told again, never meeting either",
+                        b -> b.waitUntil("its replica ignores both", ctx -> {
+                            Body replica = MpClient.replica(TAGGED);
+                            return replica != null
+                                    && LevelBodies.ignores(replica, MpClient.player("B"))
+                                    && LevelBodies.ignores(replica, MpClient.player("A"));
+                        }))
+                .server("A taken back", sc -> LevelBodies.ignoreEntity(named(sc, TAGGED), sc.player("A"), false))
+                .allClients(
+                        "and again, meeting A",
+                        b -> b.waitUntil("its replica ignores B only", ctx -> {
+                            Body replica = MpClient.replica(TAGGED);
+                            return replica != null
+                                    && LevelBodies.ignores(replica, MpClient.player("B"))
+                                    && !LevelBodies.ignores(replica, MpClient.player("A"))
+                                    && replica.moreIgnoredTags().length == 0;
+                        }))
+                .server("the box that ignores goes", sc -> named(sc, TAGGED).destroy())
+                .allClients("and its replica", b -> b.waitUntil("no replica of it", ctx -> MpClient.replicas(TAGGED)
+                                .isEmpty())
+                        // its tags changed three times on the replica as it was, never made again
+                        .step("one replica all along", ctx -> checkEvents(ctx, TAGGED, 1, 1)))
                 .allClients(
                         "a collision category of the client's own, asked for before the one it shares with the server",
                         b -> b.step("register", ctx -> {

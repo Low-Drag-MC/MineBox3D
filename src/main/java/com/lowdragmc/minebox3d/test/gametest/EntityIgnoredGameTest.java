@@ -28,7 +28,8 @@ import org.joml.Vector3d;
  * <b>Entities that meet no body, and bodies that never meet one entity</b> (design doc
  * {@code 04-entities-and-bodies.md} §17): an entity whose physics collision is off has no proxy and moves through every
  * body; a body ignoring an entity is neither touched by its proxy nor in the way of its moves and sweeps, and meets
- * every other entity as before; a moving deck an entity stops meeting lets it go as it is.
+ * every other entity as before; a moving deck an entity stops meeting lets it go as it is; a body lets more entities
+ * than its own through, and takes them back.
  */
 @GameTestHolder(MineBox3D.MOD_ID)
 public final class EntityIgnoredGameTest {
@@ -296,6 +297,79 @@ public final class EntityIgnoredGameTest {
                     ignored.discard();
                     other.discard();
                     done(helper, 9, 6);
+                });
+    }
+
+    /**
+     * More entities than its own (doc 04 §27): a body part of one stand lets a second through as well — a car's body and
+     * a player climbing in — by every rule of the one, and stops it again once taken back; a third meets it as before.
+     */
+    @GameTest(template = "empty", batch = "minebox3d_ignored_more", timeoutTicks = 1200)
+    @PrefixGameTestTemplate(false)
+    public static void aBodyLetsMoreEntitiesThroughThanItsOwnUntilTakenBack(GameTestHelper helper) {
+        area(helper, 9, 9);
+        // three lanes, z = 1.5, 4.5 and 7.5; the wall across them, its face at x = 5
+        ArmorStand own = stand(helper, 3, 0, 1.5);
+        ArmorStand climbing = stand(helper, 3, 0, 4.5);
+        ArmorStand other = stand(helper, 3, 0, 7.5);
+        Body[] bodies = new Body[3];
+        helper.startSequence()
+                .thenWaitUntil(() -> helper.assertTrue(TestArea.ticks(helper, own, climbing, other), "the stands tick"))
+                .thenExecute(() -> {
+                    // a crate over each of the second and third, both ignoring the first and letting the second by
+                    for (int i = 0; i < 2; i++) {
+                        Body crate = box(helper, BodyType.DYNAMIC, 3, 3.5, 4.5 + 3 * i, 0.25f, 0.25f, 0.25f);
+                        LevelBodies.setIgnoredEntity(crate, own);
+                        LevelBodies.ignoreEntity(crate, climbing, true);
+                        bodies[i] = crate;
+                    }
+                    helper.assertTrue(
+                            LevelBodies.ignores(bodies[0], own)
+                                    && LevelBodies.ignores(bodies[0], climbing)
+                                    && !LevelBodies.ignores(bodies[0], other),
+                            "it ignores its own and the second, not the third");
+                })
+                .thenExecuteAfter(40, () -> {
+                    double through = relative(helper, bodies[0]).y;
+                    helper.assertTrue(through < 0.3, "through the second stand to the floor: y = " + through);
+                    double on = relative(helper, bodies[1]).y;
+                    helper.assertTrue(on > 2.1 && on < 2.3, "onto the third's top: y = " + on);
+                    bodies[0].destroy();
+                    bodies[1].destroy();
+                    Body wall = box(helper, BodyType.STATIC, 5.25, 1, 4.5, 0.25f, 1, 4);
+                    LevelBodies.setIgnoredEntity(wall, own);
+                    LevelBodies.ignoreEntity(wall, climbing, true);
+                    bodies[2] = wall;
+                    Vec3 at = helper.absoluteVec(new Vec3(5.25, 1, 4.5));
+                    AABB inWall = new AABB(at.x - 0.25, at.y - 0.5, at.z - 0.5, at.x + 0.25, at.y + 0.5, at.z + 0.5);
+                    helper.assertFalse(
+                            EntityCollisions.anyBodyIn(helper.getLevel(), inWall, climbing), "not there to the second");
+                    helper.assertTrue(
+                            EntityCollisions.anyBodyIn(helper.getLevel(), inWall, other), "there to the third");
+                    for (ArmorStand stand : new ArmorStand[] {own, climbing, other}) {
+                        stand.setDeltaMovement(1.5, 0, 0);
+                    }
+                })
+                .thenExecuteAfter(30, () -> {
+                    double a = relative(helper, own).x, b = relative(helper, climbing).x;
+                    helper.assertTrue(a > 5.75 && b > 5.75, "the first two walked through the wall: " + a + ", " + b);
+                    double front = relative(helper, other).x + 0.25;
+                    helper.assertTrue(front <= 5.0 && front > 4.9, "the third stopped at its face: " + front);
+                    // the second taken back: it meets the wall again, from behind
+                    LevelBodies.ignoreEntity(bodies[2], climbing, false);
+                    helper.assertTrue(
+                            LevelBodies.ignores(bodies[2], own) && !LevelBodies.ignores(bodies[2], climbing),
+                            "the first still ignored, the second no more");
+                    climbing.setDeltaMovement(-1.5, 0, 0);
+                })
+                .thenExecuteAfter(30, () -> {
+                    double back = relative(helper, climbing).x - 0.25;
+                    helper.assertTrue(back >= 5.5 && back < 5.6, "taken back, it stopped at the back face: " + back);
+                    bodies[2].destroy();
+                    own.discard();
+                    climbing.discard();
+                    other.discard();
+                    done(helper, 9, 9);
                 });
     }
 }

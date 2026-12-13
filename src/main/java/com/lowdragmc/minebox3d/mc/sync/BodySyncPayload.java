@@ -8,6 +8,7 @@ import com.lowdragmc.minebox3d.physics.Geometry;
 import com.lowdragmc.minebox3d.physics.MassData;
 import com.lowdragmc.minebox3d.physics.SurfaceMaterial;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import net.minecraft.network.FriendlyByteBuf;
 import net.minecraft.network.codec.StreamCodec;
@@ -21,9 +22,9 @@ import org.joml.Vector3f;
  * client: the bodies it starts seeing, where the ones it sees moved to, and the ones it stops seeing; the server's
  * physics tick they are as of, and the player's own frame that tick ran ({@link SyncedBodies.Prediction}) — what its
  * client holds them against — or {@link #NO_FRAME}; the bodies it sees whose damping, gravity scale, fixed
- * rotation or being pushed by entities changed ({@link Tuning}); and, with spawns, the {@link CollisionCategories} ids its client has not had yet,
+ * rotation or being pushed by entities changed ({@link Tuning}); with spawns, the {@link CollisionCategories} ids its client has not had yet,
  * which the spawns' filters are read by: {@code categories.get(i)} is the server's bit
- * {@code FIRST_FREE_BIT + categoriesFrom + i}.
+ * {@code FIRST_FREE_BIT + categoriesFrom + i}; and the bodies it sees whose tags changed ({@link Retag}).
  *
  * <p>Shapes travel as numbers and become {@link Geometry} only when a replica is built ({@link SyncedShape#geometry()},
  * on the client thread): a hull is Box3D's to build, and decoding must not need Box3D — the payload is read on the
@@ -38,7 +39,8 @@ public record BodySyncPayload(
         int frame,
         List<Tuning> tunings,
         int categoriesFrom,
-        List<ResourceLocation> categories)
+        List<ResourceLocation> categories,
+        List<Retag> retags)
         implements CustomPacketPayload {
 
     /** {@link #frame} for a player that predicts nothing. */
@@ -72,12 +74,31 @@ public record BodySyncPayload(
         this(spawns, states, removals, settled, tick, frame, tunings, 0, List.of());
     }
 
+    public BodySyncPayload(
+            List<Spawn> spawns,
+            List<State> states,
+            int[] removals,
+            boolean settled,
+            long tick,
+            int frame,
+            List<Tuning> tunings,
+            int categoriesFrom,
+            List<ResourceLocation> categories) {
+        this(spawns, states, removals, settled, tick, frame, tunings, categoriesFrom, categories, List.of());
+    }
+
     /**
      * A body's {@link Dynamics} anew, its damping, gravity scale, fixed rotation or whether entities push it changed: put
      * on its replica where it is, rather than the replica made again — a physics character turns its gravity off and on
      * at every jump, a parked car stops being pushed.
      */
     public record Tuning(int id, Dynamics dynamics) {}
+
+    /**
+     * A body's tags anew ({@link Spawn}'s three): put on its replica where it is, rather than the replica made again — a
+     * car's body lets a player through for the climb in, and stops (doc 04 §27).
+     */
+    public record Retag(int id, long tag, long ignoredTag, long[] moreIgnoredTags) {}
 
     public static final Type<BodySyncPayload> TYPE =
             new Type<>(ResourceLocation.fromNamespaceAndPath(MineBox3D.MOD_ID, "bodies"));
@@ -344,10 +365,10 @@ public record BodySyncPayload(
     }
 
     /**
-     * A body a player starts seeing; {@code tag} and {@code ignoredTag} its {@link Body#tag} and
-     * {@link Body#ignoredTag} (an entity it never meets, doc 04 §17); {@code dynamics} for a dynamic one, else
-     * {@code null}; {@code centre}, its centre of mass in its own frame, for a dynamic one (a point's speed is its turn
-     * about there), else {@code null}.
+     * A body a player starts seeing; {@code tag}, {@code ignoredTag} and {@code moreIgnoredTags} its {@link Body#tag},
+     * {@link Body#ignoredTag} (an entity it never meets, doc 04 §17) and {@link Body#moreIgnoredTags} (more of them,
+     * §27); {@code dynamics} for a dynamic one, else {@code null}; {@code centre}, its centre of mass in its own frame,
+     * for a dynamic one (a point's speed is its turn about there), else {@code null}.
      */
     public record Spawn(
             int id,
@@ -355,6 +376,7 @@ public record BodySyncPayload(
             long userData,
             long tag,
             long ignoredTag,
+            long[] moreIgnoredTags,
             List<SyncedShape> shapes,
             State state,
             @Nullable Dynamics dynamics,
@@ -369,15 +391,24 @@ public record BodySyncPayload(
         return !hasBodies() && !settled;
     }
 
-    /** Whether it says anything about a body: a spawn, state, removal or tuning. */
+    /** Whether it says anything about a body: a spawn, state, removal, tuning or retag. */
     public boolean hasBodies() {
-        return !spawns.isEmpty() || !states.isEmpty() || removals.length != 0 || !tunings.isEmpty();
+        return !spawns.isEmpty()
+                || !states.isEmpty()
+                || removals.length != 0
+                || !tunings.isEmpty()
+                || !retags.isEmpty();
     }
 
     // ---- the wire ---------------------------------------------------------------------------------
 
     /** Lists are made no bigger than this up front, whatever count the other end claims. */
     private static final int PREALLOCATE = 256;
+    /**
+     * More tags a body ignores than this is a broken frame — a body lets through a handful at a time — and read as one
+     * rather than allocated. A server's body past it is a leak of its maker's; only this many are sent.
+     */
+    private static final int MAX_MORE_IGNORED = 1024;
     /** The categories {@link CollisionCategories#register} can hand out. */
     private static final int MAX_CATEGORIES = Long.SIZE - CollisionCategories.FIRST_FREE_BIT;
 
@@ -392,6 +423,7 @@ public record BodySyncPayload(
             buffer.writeLong(spawn.userData);
             buffer.writeLong(spawn.tag);
             buffer.writeLong(spawn.ignoredTag);
+            writeMoreIgnored(buffer, spawn.moreIgnoredTags);
             buffer.writeVarInt(spawn.shapes.size());
             for (SyncedShape shape : spawn.shapes) {
                 buffer.writeByte(shape.kind);
@@ -439,6 +471,13 @@ public record BodySyncPayload(
         for (ResourceLocation id : categories) {
             buffer.writeResourceLocation(id);
         }
+        buffer.writeVarInt(retags.size());
+        for (Retag retag : retags) {
+            buffer.writeVarInt(retag.id);
+            buffer.writeLong(retag.tag);
+            buffer.writeLong(retag.ignoredTag);
+            writeMoreIgnored(buffer, retag.moreIgnoredTags);
+        }
     }
 
     private static void writeDynamics(FriendlyByteBuf buffer, Dynamics d) {
@@ -484,6 +523,7 @@ public record BodySyncPayload(
             long userData = buffer.readLong();
             long tag = buffer.readLong();
             long ignoredTag = buffer.readLong();
+            long[] moreIgnoredTags = buffer.readLongArray(null, MAX_MORE_IGNORED);
             int shapeCount = buffer.readVarInt();
             List<SyncedShape> shapes = new ArrayList<>(Math.min(shapeCount, PREALLOCATE));
             for (int s = 0; s < shapeCount; s++) {
@@ -516,7 +556,8 @@ public record BodySyncPayload(
             Vector3f centre = buffer.readBoolean()
                     ? new Vector3f(buffer.readFloat(), buffer.readFloat(), buffer.readFloat())
                     : null;
-            spawns.add(new Spawn(id, name, userData, tag, ignoredTag, shapes, state, dynamics, centre));
+            spawns.add(
+                    new Spawn(id, name, userData, tag, ignoredTag, moreIgnoredTags, shapes, state, dynamics, centre));
         }
         int stateCount = buffer.readVarInt();
         List<State> states = new ArrayList<>(Math.min(stateCount, PREALLOCATE));
@@ -545,7 +586,30 @@ public record BodySyncPayload(
         for (int i = 0; i < categoryCount; i++) {
             categories.add(buffer.readResourceLocation());
         }
-        return new BodySyncPayload(spawns, states, removals, settled, tick, frame, tunings, categoriesFrom, categories);
+        int retagCount = buffer.readVarInt();
+        List<Retag> retags = new ArrayList<>(Math.min(retagCount, PREALLOCATE));
+        for (int i = 0; i < retagCount; i++) {
+            retags.add(new Retag(
+                    buffer.readVarInt(),
+                    buffer.readLong(),
+                    buffer.readLong(),
+                    buffer.readLongArray(null, MAX_MORE_IGNORED)));
+        }
+        return new BodySyncPayload(
+                spawns, states, removals, settled, tick, frame, tunings, categoriesFrom, categories, retags);
+    }
+
+    /** The first {@link #MAX_MORE_IGNORED} only: past it the client would drop the connection over a leak. */
+    private static void writeMoreIgnored(FriendlyByteBuf buffer, long[] tags) {
+        if (tags.length > MAX_MORE_IGNORED) {
+            MineBox3D.LOGGER.warn(
+                    "a synced body ignores {} tags; its replicas are sent the first {}: is something never taking them"
+                            + " back?",
+                    tags.length,
+                    MAX_MORE_IGNORED);
+            tags = Arrays.copyOf(tags, MAX_MORE_IGNORED);
+        }
+        buffer.writeLongArray(tags);
     }
 
     private static void writeState(FriendlyByteBuf buffer, State state) {

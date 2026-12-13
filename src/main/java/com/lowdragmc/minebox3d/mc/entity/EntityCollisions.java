@@ -68,7 +68,7 @@ import org.joml.Vector3f;
  * <p>Which bodies: the level's own physics only (a private one changes nothing of the level), shapes that accept
  * entities ({@link #FILTER}: not terrain, which is Minecraft's blocks, nor entity proxies; a shape that masks out
  * {@link CollisionCategories#ENTITY} lets entities through) and not sensors, nor the bodies that never meet the entity
- * moving ({@link LevelBodies#setIgnoredEntity}, §17) — and none at all for an entity whose physics collision is off
+ * moving ({@link LevelBodies#ignores}, §17 and §27) — and none at all for an entity whose physics collision is off
  * ({@link EntityShapes#hasPhysicsCollision}). On a client its replicas of the server's bodies, with the server body's
  * mass ({@link SyncedBodies#serverMass}); a push its own player gives one is told to the server when the client moves
  * it ({@link SyncedRiders}). An entity whose moves push no body ({@link EntityAuthority#pushesBodies}) is stopped by
@@ -213,7 +213,7 @@ public final class EntityCollisions {
 
     /**
      * {@link #shapesNear(Level, AABB, List)} for {@code mover}'s own sweep, {@code null} for nobody's: not the bodies
-     * that never meet it ({@link LevelBodies#setIgnoredEntity}), and none for one whose physics collision is off
+     * that never meet it ({@link LevelBodies#ignores}), and none for one whose physics collision is off
      * ({@link EntityShapes#hasPhysicsCollision}).
      */
     public static List<Shape> shapesNear(Level level, AABB region, @Nullable Entity mover, List<Shape> out) {
@@ -284,7 +284,7 @@ public final class EntityCollisions {
     /**
      * {@link #sweepBox(Level, double, double, double, Quaternionfc, float, float, float, float, float, float, boolean,
      * Body, BoxSweep)} as {@code mover}'s own box, {@code null} for nobody's: not the bodies that never meet it
-     * ({@link LevelBodies#setIgnoredEntity}), and nothing for one whose physics collision is off
+     * ({@link LevelBodies#ignores}), and nothing for one whose physics collision is off
      * ({@link EntityShapes#hasPhysicsCollision}).
      */
     public static boolean sweepBox(

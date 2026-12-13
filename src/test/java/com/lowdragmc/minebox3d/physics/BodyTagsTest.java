@@ -9,9 +9,9 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
 /**
- * <b>Body tags</b> ({@link Body#setTag}, {@link Body#setIgnoredTag}): a body never meets the bodies tagged with what it
- * ignores — no contact, and a box swept as one of them passes through it — and meets everything else as before.
- * Without Minecraft.
+ * <b>Body tags</b> ({@link Body#setTag}, {@link Body#setIgnoredTag}, {@link Body#ignoreTag}): a body never meets the
+ * bodies tagged with what it ignores — no contact, and a box swept as one of them passes through it — and meets
+ * everything else as before. Without Minecraft.
  */
 class BodyTagsTest {
 
@@ -146,17 +146,150 @@ class BodyTagsTest {
     }
 
     @Test
+    void aBodyIgnoresMoreTagsBesidesItsOwnAndTakesThemBack() {
+        try (PhysicsWorld world = world()) {
+            // two floors, one under the other; the crate ignores both, and a third tag as its own
+            Body upper = floor(world);
+            Body lower = world.createBody(new BodyDef().position(0, -3.5, 0));
+            lower.createShape(new ShapeDef(), Geometry.Box.of(5, 0.5f, 5)); // its top at y = -3
+            lower.setTag(FLOOR + 1);
+            Body crate = crate(world, 0, 1);
+            crate.setIgnoredTag(FLOOR + 2);
+            crate.ignoreTag(FLOOR, true);
+            crate.ignoreTag(FLOOR + 1, true);
+            crate.ignoreTag(FLOOR, true); // twice is once
+            assertArrayEquals(new long[] {FLOOR, FLOOR + 1}, crate.moreIgnoredTags());
+            assertTrue(crate.ignores(FLOOR) && crate.ignores(FLOOR + 1) && crate.ignores(FLOOR + 2));
+            assertFalse(crate.ignores(FLOOR + 3) || crate.ignores(0), "nor what it does not, nor nothing");
+            steps(world, 90);
+            assertTrue(y(crate) < -4, "through both floors: y = " + y(crate));
+            // the lower one taken back, above it again: it lands there, still through the upper
+            crate.ignoreTag(FLOOR + 1, false);
+            assertArrayEquals(new long[] {FLOOR}, crate.moreIgnoredTags());
+            assertTrue(crate.ignores(FLOOR + 2), "its own stays");
+            crate.setTransform(0, -2, 0, NO_TURN);
+            crate.setLinearVelocity(0, 0, 0);
+            steps(world, 60);
+            assertEquals(-2.75, y(crate), 0.02, "on the lower floor");
+            // the other way round: the upper floor ignores the crate's tag among more of its own
+            Body second = crate(world, 2, 1);
+            second.setTag(9);
+            upper.setMoreIgnoredTags(0, 8, 9, 9);
+            assertArrayEquals(new long[] {8, 9}, upper.moreIgnoredTags(), "0s and repeats left out");
+            steps(world, 60);
+            assertTrue(y(second) < -1, "the floor ignores it among others: y = " + y(second));
+            upper.setMoreIgnoredTags();
+            assertFalse(upper.ignores(9));
+        }
+    }
+
+    @Test
+    void oneMoreTagChangedWhileTouchingLetsGoAndCatchesAgain() {
+        try (PhysicsWorld world = world()) {
+            // the floor ignores the crate, among more: the pair already touching is let go
+            Body floor = floor(world);
+            floor.ignoreTag(FLOOR + 5, true);
+            Body crate = crate(world, 0, 1);
+            crate.setTag(3);
+            steps(world, 60);
+            assertEquals(0.25, y(crate), 0.02, "resting on the floor");
+            floor.ignoreTag(3, true);
+            steps(world, 15);
+            double sinking = y(crate);
+            assertTrue(sinking < 0.1, "let go where it rests: y = " + sinking);
+            // taken back while the crate is still inside the floor: caught and pushed out, not left falling
+            floor.ignoreTag(3, false);
+            steps(world, 60);
+            assertTrue(y(crate) > 0, "met again from inside, pushed out: y = " + y(crate));
+            assertArrayEquals(new long[] {FLOOR + 5}, floor.moreIgnoredTags(), "the other one stays");
+        }
+    }
+
+    @Test
+    void aBoxSweptAsOneOfTheMoreTagsPassesThrough() {
+        try (PhysicsWorld world = world()) {
+            Body wall = world.createBody(new BodyDef().position(2.25, 1, 0));
+            wall.createShape(new ShapeDef(), Geometry.Box.of(0.25f, 1, 1));
+            wall.setIgnoredTag(FLOOR);
+            wall.ignoreTag(FLOOR + 1, true);
+            BoxSweep sweep = new BoxSweep();
+            assertFalse(
+                    world.sweepBox(
+                            0,
+                            1,
+                            0,
+                            NO_TURN,
+                            0.25f,
+                            0.25f,
+                            0.25f,
+                            4,
+                            0,
+                            0,
+                            QueryFilter.ALL,
+                            false,
+                            null,
+                            FLOOR + 1,
+                            sweep),
+                    "one tagged one of the more goes through");
+            assertFalse(
+                    world.sweepBox(
+                            0, 1, 0, NO_TURN, 0.25f, 0.25f, 0.25f, 4, 0, 0, QueryFilter.ALL, false, null, FLOOR, sweep),
+                    "and its own still");
+            wall.ignoreTag(FLOOR + 1, false);
+            assertTrue(
+                    world.sweepBox(
+                            0,
+                            1,
+                            0,
+                            NO_TURN,
+                            0.25f,
+                            0.25f,
+                            0.25f,
+                            4,
+                            0,
+                            0,
+                            QueryFilter.ALL,
+                            false,
+                            null,
+                            FLOOR + 1,
+                            sweep),
+                    "until taken back");
+        }
+    }
+
+    @Test
     void aDestroyedBodysTagsDoNotStayWithItsPlace() {
         try (PhysicsWorld world = world()) {
             floor(world);
             Body ignoring = crate(world, 0, 1);
             ignoring.setIgnoredTag(FLOOR);
+            ignoring.ignoreTag(FLOOR + 1, true);
             ignoring.destroy();
             // most likely in the place the destroyed one left: none of its tags
             Body next = crate(world, 0, 1);
             assertEquals(0, next.ignoredTag());
+            // tagged in that place: the destroyed one's list is let go there, none of it the next one's
+            next.setTag(FLOOR + 9);
             steps(world, 60);
             assertEquals(0.25, y(next), 0.02, "the next body lands on the floor");
+        }
+    }
+
+    /** A copy elsewhere is made again for a new tag of its own (a client claims its body by it), told the rest as is. */
+    @Test
+    void aNewOwnTagIsANewCopyAndTheIgnoredOnesAreNot() {
+        try (PhysicsWorld world = world()) {
+            Body crate = crate(world, 0, 1);
+            int shapes = crate.shapesRevision(), tags = crate.tagsRevision();
+            crate.setIgnoredTag(FLOOR);
+            crate.ignoreTag(FLOOR + 1, true);
+            assertEquals(shapes, crate.shapesRevision(), "the ignored ones keep the copy");
+            assertEquals(tags + 2, crate.tagsRevision());
+            crate.setTag(7);
+            assertEquals(shapes + 1, crate.shapesRevision(), "a tag of its own makes it again");
+            crate.setTags(7, FLOOR, FLOOR + 1);
+            assertEquals(shapes + 1, crate.shapesRevision(), "nothing changed, nothing told");
+            assertEquals(tags + 2, crate.tagsRevision());
         }
     }
 }

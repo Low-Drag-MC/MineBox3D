@@ -455,7 +455,7 @@ EntityStudio 58-3b review（两个只读 opus 并行）里原生扫掠的一高�
   - 中：同步给客户端的副本不带标签 ⇒ 服务端忽略某个玩家的刚体，那个玩家自己的客户端照样被它挡住 / 站上去 / 推出去（服务端信客户端的位置）。修：`BodySyncPayload.Spawn` 带 `tag` / `ignoredTag`，副本建的时候先打标签再建形状；`setTags` 算一次形状版本（同改过滤），改了就重发。JUnit 往返测带上；MP `mb3_mp_body_sync` 加三段：两个客户端看到的副本都忽略 A、不忽略 B，服务端改成忽略 B 后副本重发、改过来，删掉后副本跟着没了。
   - 中：只有一方开了自定义过滤才查标签 ⇒ 模组给一个普通箱子设「不碰某实体」，那实体的移动穿过它（Java 那边查），代理却照样撞它——正是这功能要防的打架。修：代理的形状一律开自定义过滤（新的一对问一次，照体对表的规矩不影响别的），标签在建形状**之前**打（顺手省掉每建一个代理一次的刷新，review 低 5）。
   - 中：站着的底座不看开关 / 忽略 ⇒ 开关关掉（布娃娃接手）或底座改成忽略它之后，实体掉穿甲板却还被带着走 20 tick、离开时再拿甲板的速度。修：`EntityBases` 底座不再相碰就当场放开、不交速度（`baseOf` 立刻答没有；`Riders.carry`、`beforeMove`、`afterMove`、客户端报的 `stand` 都查）。GameTest `aStandOnAMovingDeckItStopsMeetingIsLetGoAsItIs`（一个甲板忽略它、一个关开关，两个都掉到地上、横向不动 < 0.3）——**先在没修的代码上跑红**：第一条「都没底座了」就红；去掉那条再跑，横向被带走 3.25 → 4.30，也红。
-  - **低（记下不修）**：一个刚体只能忽略一个实体（骑着坐骑的角色开「和实体碰撞」会撞坐骑的代理；Rigid Body 节点的私有世界自己清宿主和乘客的掩码，不受影响）；`bodySetTags` 不调 `mb3_check`（同体对表的两个调用；`b3Shape_RefreshFilter` 在出了错的世界里断言会留到下一个不相干的调用才抛）；代理形状全开自定义过滤 ⇒ 每个关卡世界都装上过滤回调、每对新的问一次；删掉的刚体的标签留在表里靠代数分辨，同一个序号重建 65536 次后会读到死刚体的标签；专用服务端的客户端自己生成的实体（只在客户端有的）id 可能和服务端的撞。
+  - **低（记下不修）**：一个刚体只能忽略一个实体（§27 已改成可以忽略几个；骑着坐骑的角色开「和实体碰撞」会撞坐骑的代理；Rigid Body 节点的私有世界自己清宿主和乘客的掩码，不受影响）；`bodySetTags` 不调 `mb3_check`（同体对表的两个调用；`b3Shape_RefreshFilter` 在出了错的世界里断言会留到下一个不相干的调用才抛）；代理形状全开自定义过滤 ⇒ 每个关卡世界都装上过滤回调、每对新的问一次；删掉的刚体的标签留在表里靠代数分辨，同一个序号重建 65536 次后会读到死刚体的标签；专用服务端的客户端自己生成的实体（只在客户端有的）id 可能和服务端的撞。
   - 全量：JUnit 209、GameTest 74、MP 3/3（61 项）。0.3.5 重发 mavenLocal。
 
 ## 18. 代理碰上会动的刚体时限力（2026-11-07，0.3.7，为 EntityStudio doc 56 §21.11.7）
@@ -593,3 +593,34 @@ EntityStudio 58-3b review（两个只读 opus 并行）里原生扫掠的一高�
 - 测试：MP `mb3_mp_body_sync` 加两段——服务端关掉 ⇒ 两个客户端的副本 `serverMass` 答否；再改回默认 ⇒ 答是；结尾的 Added / Removed 计数不变，说明是原地改、没有重建副本。GameTest 115/115、JUnit 229、MP 3/3（69 项，waitUntil 不计数）。
 - review（独立只读，opus）：没有高 / 中。修了这次没跟着改的文档（`View.knownMotion` 的 javadoc；本文 §16 的低级项、§20 的同步协议那句）。低（记下，不修）：EntityStudio 物理后端的角色（`PhysicsMovementTarget`，一个动态刚体）直接在 Box3D 里和车身接触，不走代理和 `EntityCollisions`，这个标志管不到它——物理角色照样推得动「不让实体推」的刚体。
 - 和前两节一样只在 `vehicle` 分支，没进 `main`；mavenLocal 0.4.0.1 重发。
+
+## 27. 一个刚体忽略几个实体 + 标签原地同步（2026-12-13，分支 `move-ignore`，为 EntityStudio doc 80 §11.20 上车）
+
+- 需求：EntityStudio 的上下车改成照 UE 的做法——玩家是自由的实体，由动画根位移 + Motion Warping 走进车里，路上忽略车身的碰撞（UE `IgnoreActorWhenMoving`），走完才骑上。车身是车实体的 MineBox3D 刚体，已经用 §17 的 `ignoredTag` 忽略**自己的**实体（EntityStudio 还拿它认「这个刚体是谁的」，例如上台阶的归属）。一个刚体只能忽略一个实体（§17 review 低 1 记下过）⇒ 放不进玩家。用户 12-12 定：要改 MineBox3D（「b 要支持」），不用「关掉玩家整个物理碰撞」那个省事办法。
+- 为什么名单放在被穿过的刚体上，不放在走的实体上：要管的有四条路——实体自己的移动 / 扫掠（Java，`LevelBodies.ignores`）、实体的代理和刚体的接触（原生过滤，按两边的标签）、站上去（`EntityBases`）、物理角色（一个带实体标签的动态刚体，直接在 Box3D 里接触）。后两条只认刚体上的标签，放在刚体上一处就全管到，和 §17 一样双向（实体穿过它，它也不推实体）。
+- 做法：
+  - 原生：`mb3_body_tags` 的 `ignored` 从一个值改成一张表（`malloc`，属于这个序号的槽；同一个序号再设标签、世界销毁时释放；刚体删了留下的表照旧靠 id 校验读成没有）。`bodySetTags` 收一个 `long[]`（`ignoredTag` 在前，0 丢掉）。表变了就 `mb3_refresh_body`，已经碰着的对放开重找，和以前一样。
+  - Java：`Body.ignoreTag(tag, ignore)`、`moreIgnoredTags()`、`setMoreIgnoredTags(...)`、`setTags(tag, ignoredTag, more...)`（一次设三样，副本用）、`ignores(tag)`（自己的或多的）；`LevelBodies.ignoreEntity(body, entity, ignore)`，`LevelBodies.ignores` 两样都认。所有原来比 `ignoredTag() == tag` 的地方（`EntityProxies` 两处、`PhysicsWorld.castShapeClosest`）改问 `ignores`。不存盘；实体走了留在表里无害，直到撤回。
+  - 同步：`Spawn` 带上 `moreIgnoredTags`。**标签改了不再重建副本**：以前 `setTags` 算一次形状版本，服务端就发 Removal + Spawn，客户端把副本整个删掉重建（插值队列、模拟状态、回滚历史都丢，站在上面的实体丢一 tick 底座，发 Removed / Added）；以前标签只在建的时候设一次，无所谓，现在一次上车车身要改两次。改成 `Body.tagsRevision` 单独计数，每个视图记着发过的，变了就发 `Retag(id, tag, ignoredTag, more)`，客户端在原来的副本上 `setTags`（跟随的、本地模拟的、预测者收起来的那份都改），和 §26 的 `Tuning` 一个路子。
+  - 一个刚体的多的标签发出去最多 1024 个（读的那头超过就当坏包）；服务端超过只发前 1024 个、打警告（那是谁一直没撤回）。
+- 测试：
+  - JUnit `BodyTagsTest` 加三个：自己的 + 两个多的都穿过、撤回一个落在下层、反过来地板忽略箱子；按多的标签扫掠穿过、撤回后挡住；**已经躺着的时候**改多的表 ⇒ 放开掉下去，还在地板里就撤回 ⇒ 被推出来（review 中 3）。`aDestroyedBodysTagsDoNotStayWithItsPlace` 新刚体在同一个序号上设标签（走到释放死刚体表的那条路）。
+  - JUnit `BodySyncPayloadTest`：Spawn 和 Retag 往返；手写的报文补上两个计数。
+  - GameTest `EntityIgnoredGameTest.aBodyLetsMoreEntitiesThroughThanItsOwnUntilTakenBack`：三个盔甲架，箱子忽略第一个（自己的）+ 第二个（多的）⇒ 掉穿第二个、落在第三个头顶；墙同样设 ⇒ 前两个走过去、第三个停在墙面、`anyBodyIn` 按实体答；撤回第二个 ⇒ 它从背面被挡住。
+  - MP `mb3_mp_body_sync` 加三段：服务端加 A ⇒ 两个客户端的副本 A、B 都忽略；撤回 A ⇒ 只剩 B、多的表空；最后数事件：这个刚体的副本从头到尾 Added 1 次、Removed 1 次（标签改了三次都没重建）。
+  - 全量：JUnit 全过、GameTest 116/116、MP 3/3（75 项）。
+- review（独立只读，opus）：没有高。三中都修了：
+  - 中 1：改表 = 客户端整个重建副本 + 服务端这个刚体所有接触重找。⇒ 上面的 `Retag` 原地改。服务端的重找是放开已经碰着的对必须的，留着（和 §17 一样）。
+  - 中 2：EntityStudio 两个测试按旧的 9 个参数建 `Spawn`，编不过 ⇒ 在 ES 那边补上。
+  - 中 3：没有「已经碰着时改多的表」的测试，而 ES 的撤回正是这种情况 ⇒ 加了上面那个 JUnit。
+  - 低，顺手修了（都是这次自己留的）：写的那头没上限（见上）；读的那行注释说「和别的计数一样有上限」不对；死刚体那条测试的断言恒真；`PhysicsWorld.sweepBox`、`EntityCollisions` 三处 javadoc 还只写 `setIgnoredEntity`。
+  - 低，记下不修：刚体销毁后再撤回会抛（`checkValid`，和 `setIgnoredTag` 一样；ES 撤回前先看 `isValid`）；`ignoredTag` 同时在多的表里时原生收到重复的一个；多的表只是换了顺序也算变了、会重找一次。
+- EntityStudio 那批的 review 又找出一条中，修在这里：客户端预测者自己的刚体（司机本机的车）不是副本，`Retag` 只改了收起来的副本，服务端的「放谁过」到不了它 ⇒ 另一个玩家从副驾钻进来时，司机本机的车被他的代理顶一下、再被服务端拉回。修：自己的刚体的 Spawn、Retag 到了，以及预测者后来认领时（从收起来的副本拿），把多的那组标签放到 `predictor.ownBody()` 上；它自己的 `tag` / `ignoredTag` 是做它的人的，不动。GameTest `PredictedReplicaGameTest.whomABodyLetsThroughReachesItsReplicaAndThePredictorsOwn`（副本原地改、不换对象；自己的刚体随 Spawn、随 Retag、换一个预测者认领时都拿到，自己的标签不变）。
+- 版本号没动（用户管）；mavenLocal 发了一个本地专用的 `21.1.0.5.1` 给 EntityStudio worktree 编译。
+- **12-13 下午 review + cleanup 轮**（用户「做一轮review + cleanup…」；独立只读，opus）：一高一中都修了。
+  - 高：线格式改了（`Spawn` 多了一组、包尾多了 `retags`），同步协议号还是 `"8"`，而 8 已经随 v21.1.0.5 发出去了 ⇒ 新旧两版一连就错位读包。⇒ 协议号改成 `"9"`（`SyncedBodies.registerPayloads`）。上面「版本号没动」说的是 mod 版本。
+  - 中：标签改了一律走 `Retag` 以后，**刚体自己的 `tag` 换了**也不再重发 Spawn，而客户端只在 Spawn 时按 `isOwn(tag, name)` 认领自己预测的刚体 ⇒ 服务端把同步刚体改成某个实体的（比如只换 tag、不动类型和质量），客户端不认领，自己的车和服务端那辆的副本叠着互相推。⇒ 自己的 `tag` 变了照旧算形状版本（整个重发），只有忽略的那些变了才走 `Retag`。JUnit `aNewOwnTagIsANewCopyAndTheIgnoredOnesAreNot`。
+  - 低，修了：
+    - 预测者自己的刚体换了（车身重建，或直接换一个预测者），服务端的「放谁过」要等下一次变化才到。⇒ 客户端记住服务端最近一次给自己那个刚体的「多的」那组，`beforeSteps` 发现自己的刚体换了就再放一次。`PredictedReplicaGameTest` 那条加两段（重建、直接换预测者）。
+    - `LevelBodies` 类注释和 `ignoreEntity` 说明：「一个实体」→「几个实体」；写明名单不计数，谁撤回都算撤回。
+  - 低，记下不修：服务端上新建的刚体要等 ES 下一个关卡 tick 才放行（ES 那边，见 EntityStudio doc 80 §11.20 十五）。
