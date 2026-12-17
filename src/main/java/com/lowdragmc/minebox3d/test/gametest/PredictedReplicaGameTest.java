@@ -642,6 +642,330 @@ public final class PredictedReplicaGameTest {
         helper.succeed();
     }
 
+    /** A body of the client's own, a crate's size, where nothing else is. */
+    private static Body standInBody(Stage stage, double x, double y, double z) {
+        Body body =
+                stage.physics.createBody(new BodyDef().type(BodyType.DYNAMIC).position(x, y, z));
+        body.createShape(new ShapeDef().density(100), Geometry.Box.of(0.4f, 0.4f, 0.4f));
+        LevelBodies.setNeedsTerrain(body, false);
+        return body;
+    }
+
+    /**
+     * A body standing in for another's (EntityStudio doc 61 §3.16): the replica out of the simulation and its record,
+     * said to have gone; the server's word of the body held against the stand-in; let go, the replica back where the
+     * server last said, said to have come.
+     */
+    @GameTest(template = "empty", batch = "minebox3d_predicted", timeoutTicks = 100)
+    @PrefixGameTestTemplate(false)
+    public static void aStandInTakesTheReplicasPlaceUntilLetGo(GameTestHelper helper) {
+        List<Body> added = new ArrayList<>(), removed = new ArrayList<>();
+        Consumer<SyncedBodyEvent.Added> onAdded = event -> added.add(event.getReplica());
+        Consumer<SyncedBodyEvent.Removed> onRemoved = event -> removed.add(event.getReplica());
+        NeoForge.EVENT_BUS.addListener(SyncedBodyEvent.Added.class, onAdded);
+        NeoForge.EVENT_BUS.addListener(SyncedBodyEvent.Removed.class, onRemoved);
+        try (Stage stage = new Stage(helper)) {
+            Vec3 c = stage.centre;
+            stage.spawn(1, c.x + 1, c.y + 0.4, c.z, OTHER_TAG);
+            Body replica = stage.physics.sync().replica(1);
+            stage.physics.sync().beforeSteps(1 / 20f);
+            stage.ticks(helper, 3);
+            helper.assertTrue(
+                    stage.physics.rewind().history().has(stage.physics.ticks(), replica), "the followed one recorded");
+
+            Body standIn = standInBody(stage, c.x + 1, c.y + 0.4, c.z);
+            stage.physics.sync().standIn(OTHER_TAG, "crate", standIn);
+            helper.assertTrue(stage.physics.sync().replica(1) == null, "no replica while it stands in");
+            helper.assertTrue(removed.contains(replica) && !replica.isEnabled(), "said to have gone, out of it");
+            helper.assertTrue(SyncedBodies.isStandIn(standIn), "standing in");
+            // what stands on it or is pushed into it is told to the server by its number, and placed on it
+            helper.assertTrue(SyncedBodies.networkId(standIn) == 1, "the body it stands for named by it");
+            helper.assertTrue(stage.physics.sync().bodyFor(1) == standIn, "the body here for that number");
+            helper.assertTrue(
+                    !stage.physics.rewind().history().bodies().contains(replica)
+                            && stage.physics.rewind().history().has(stage.physics.ticks(), standIn),
+                    "its record the stand-in's now");
+
+            stage.ticks(helper, 5);
+            long then = stage.physics.ticks() - 2;
+            Vector3d recorded = stage.physics.rewind().history().position(then, standIn, new Vector3d());
+            helper.assertTrue(recorded != null, "the stand-in recorded");
+            stage.state(1, recorded.x, recorded.y, recorded.z + 0.3, then);
+            stage.tick();
+            helper.assertTrue(
+                    stage.physics.rewind().resimulations() == 1, "the server's word held against the stand-in");
+            double moved = standIn.position(new Vector3d()).z - recorded.z;
+            helper.assertTrue(Math.abs(moved - 0.3) < 0.05, "run again from where the server said: " + moved);
+
+            // run on ahead of the server's word, as a stand-in is: where it was run is not the replica's. Beside it a
+            // body of the client's own, held, for a run to have something to run
+            standInBody(stage, c.x - 3, c.y + 0.4, c.z - 3);
+            standIn.setLinearVelocity(3, 0, 0);
+            stage.ticks(helper, 3);
+            stage.physics.sync().stopStandingIn(standIn);
+            standIn.destroy();
+            helper.assertTrue(stage.physics.sync().replica(1) == replica, "the replica back");
+            helper.assertTrue(added.contains(replica) && replica.isEnabled(), "said to have come, in it again");
+            Vector3d back = replica.position(new Vector3d());
+            helper.assertTrue(
+                    Math.abs(back.z - c.z - 0.3) < 0.01 && Math.abs(back.x - recorded.x) < 0.01,
+                    "where the server last said: " + back.sub(c.x, c.y, c.z));
+            helper.assertTrue(!SyncedBodies.isStandIn(standIn), "standing in no more");
+            helper.assertTrue(
+                    SyncedBodies.networkId(replica) == 1 && stage.physics.sync().bodyFor(1) == replica,
+                    "the number the replica's again");
+            helper.assertTrue(
+                    !stage.physics.rewind().history().bodies().contains(replica),
+                    "the stand-in's record not the replica's");
+
+            // a run this very tick, asked by something else: the replica stays where the server said, not taken along
+            // where the stand-in was run
+            int runs = stage.physics.rewind().resimulations();
+            stage.physics.rewind().requestResimulation(stage.physics.ticks() - 1);
+            stage.tick();
+            helper.assertTrue(stage.physics.rewind().resimulations() == runs + 1, "run again");
+            double x = replica.position(new Vector3d()).x - recorded.x;
+            helper.assertTrue(Math.abs(x) < 0.01, "the replica where the server said: " + x);
+        } finally {
+            NeoForge.EVENT_BUS.unregister(onAdded);
+            NeoForge.EVENT_BUS.unregister(onRemoved);
+        }
+        helper.succeed();
+    }
+
+    /**
+     * A stand-in starts where the server last said the body was, run on to now with the bubble — not where the server
+     * was a round trip ago, nor where its maker put it.
+     */
+    @GameTest(template = "empty", batch = "minebox3d_predicted", timeoutTicks = 100)
+    @PrefixGameTestTemplate(false)
+    public static void aStandInStartsWhereTheServerSaidRunOnToNow(GameTestHelper helper) {
+        try (Stage stage = new Stage(helper)) {
+            Vec3 c = stage.centre;
+            stage.spawn(1, c.x, c.y + 0.4, c.z, OTHER_TAG);
+            stage.physics.sync().beforeSteps(1 / 20f);
+            stage.ticks(helper, 6);
+            // flying along x at 2 m/s as of three ticks ago, high above the floor: nothing slows it but gravity
+            long then = stage.physics.ticks() - 3;
+            stage.physics
+                    .sync()
+                    .apply(new BodySyncPayload(
+                            List.of(),
+                            List.of(new BodySyncPayload.State(1, c.x + 1, c.y + 6, c.z, 0, 0, 0, 1, 2, 0, 0, 0, 0, 0)),
+                            new int[0],
+                            false,
+                            then,
+                            (int) then));
+            Body standIn = standInBody(stage, c.x + 5, c.y + 3, c.z + 5);
+            stage.physics.sync().standIn(OTHER_TAG, "crate", standIn);
+            int before = stage.physics.rewind().resimulations();
+            stage.tick();
+            helper.assertTrue(stage.physics.rewind().resimulations() == before + 1, "the ticks since run again");
+            Vector3d at = standIn.position(new Vector3d());
+            // three ticks run again and this one: four at 2 m/s, falling meanwhile (one tick would be 0.1 and 0.05)
+            double x = at.x - c.x;
+            double fell = c.y + 6 - at.y;
+            helper.assertTrue(Math.abs(x - 1.4) < 0.02, "run on from where the server said: " + x);
+            helper.assertTrue(fell > 0.5 && fell < 1, "falling all the while: " + fell);
+            helper.assertTrue(Math.abs(at.z - c.z) < 0.01, "not where its maker put it: " + (at.z - c.z));
+        }
+        helper.succeed();
+    }
+
+    /**
+     * Taken in on a tick something else asks to run again from further back: the stand-in is in that run, where the
+     * replica it took over was recorded and then where the server said — whether the replica was recorded then or
+     * never (far off till now), when it comes into the run at the server's tick. Not left where its maker put it.
+     */
+    @GameTest(template = "empty", batch = "minebox3d_predicted", timeoutTicks = 100)
+    @PrefixGameTestTemplate(false)
+    public static void aStandInIsInARunFromFurtherBack(GameTestHelper helper) {
+        for (boolean recorded : new boolean[] {true, false}) {
+            try (Stage stage = new Stage(helper)) {
+                Vec3 c = stage.centre;
+                stage.spawn(1, recorded ? c.x : c.x + 30, c.y + 0.4, c.z, OTHER_TAG);
+                stage.physics.sync().beforeSteps(1 / 20f);
+                stage.ticks(helper, 8);
+                long then = stage.physics.ticks() - 3;
+                Body replica = stage.physics.sync().replica(1);
+                helper.assertTrue(
+                        stage.physics.rewind().history().has(then - 3, replica) == recorded,
+                        "recorded before: " + recorded);
+                stage.physics
+                        .sync()
+                        .apply(new BodySyncPayload(
+                                List.of(),
+                                List.of(new BodySyncPayload.State(
+                                        1, c.x + 1, c.y + 6, c.z, 0, 0, 0, 1, 2, 0, 0, 0, 0, 0)),
+                                new int[0],
+                                false,
+                                then,
+                                (int) then));
+                Body standIn = standInBody(stage, c.x + 5, c.y + 3, c.z + 5);
+                stage.physics.sync().standIn(OTHER_TAG, "crate", standIn);
+                stage.physics.rewind().requestResimulation(then - 2);
+                int before = stage.physics.rewind().resimulations();
+                stage.tick();
+                helper.assertTrue(stage.physics.rewind().resimulations() == before + 1, "one run, from further back");
+                Vector3d early = stage.physics.rewind().history().position(then - 2, standIn, new Vector3d());
+                helper.assertTrue(
+                        recorded ? early != null && Math.abs(early.x - c.x) < 0.05 : early == null,
+                        "run from where the replica was then (" + recorded + "): " + early);
+                Vector3d at = standIn.position(new Vector3d());
+                double x = at.x - c.x;
+                helper.assertTrue(
+                        Math.abs(x - 1.4) < 0.02, "run on from where the server said (" + recorded + "): " + x);
+                helper.assertTrue(
+                        Math.abs(at.z - c.z) < 0.01, "not where its maker put it (" + recorded + "): " + (at.z - c.z));
+            }
+        }
+        helper.succeed();
+    }
+
+    /** Let go and taken in again before the server says more: the new one starts from the newest word, not an older. */
+    @GameTest(template = "empty", batch = "minebox3d_predicted", timeoutTicks = 100)
+    @PrefixGameTestTemplate(false)
+    public static void aStandInMadeAgainStartsFromTheNewestWord(GameTestHelper helper) {
+        try (Stage stage = new Stage(helper)) {
+            Vec3 c = stage.centre;
+            stage.spawn(1, c.x, c.y + 0.4, c.z, OTHER_TAG);
+            stage.physics.sync().beforeSteps(1 / 20f);
+            stage.ticks(helper, 3);
+            Body first = standInBody(stage, c.x, c.y + 0.4, c.z);
+            stage.physics.sync().standIn(OTHER_TAG, "crate", first);
+            stage.ticks(helper, 3);
+            long then = stage.physics.ticks() - 1;
+            stage.state(1, c.x + 2, c.y + 0.4, c.z, then);
+            stage.physics.sync().stopStandingIn(first);
+            first.destroy();
+
+            Body second = standInBody(stage, c.x - 5, c.y + 3, c.z);
+            stage.physics.sync().standIn(OTHER_TAG, "crate", second);
+            stage.tick();
+            double x = second.position(new Vector3d()).x - c.x;
+            helper.assertTrue(Math.abs(x - 2) < 0.05, "from the word said while the first stood in: " + x);
+        }
+        helper.succeed();
+    }
+
+    /** One whose server state no predictor could place is put where the server last said, nothing run again. */
+    @GameTest(template = "empty", batch = "minebox3d_predicted", timeoutTicks = 100)
+    @PrefixGameTestTemplate(false)
+    public static void aStandInWithNothingToRunAgainStartsWhereTheServerSaid(GameTestHelper helper) {
+        try (Stage stage = new Stage(helper)) {
+            Vec3 c = stage.centre;
+            stage.spawn(1, c.x + 2, c.y + 0.4, c.z, OTHER_TAG);
+            Body standIn = standInBody(stage, c.x - 3, c.y + 3, c.z);
+            int before = stage.physics.rewind().resimulations();
+            stage.physics.sync().standIn(OTHER_TAG, "crate", standIn);
+            stage.tick();
+            helper.assertTrue(stage.physics.rewind().resimulations() == before, "nothing run again");
+            double x = standIn.position(new Vector3d()).x - c.x;
+            helper.assertTrue(Math.abs(x - 2) < 0.05, "where the server said: " + x);
+        }
+        helper.succeed();
+    }
+
+    /**
+     * The body sent afresh while stood in for, or only once a stand-in is there, waits as a replica put away; one whose
+     * stand-in went without a word comes back.
+     */
+    @GameTest(template = "empty", batch = "minebox3d_predicted", timeoutTicks = 100)
+    @PrefixGameTestTemplate(false)
+    public static void aStandInKeepsItsBodySentAfreshOrLaterAndGivesItBackWhenGone(GameTestHelper helper) {
+        List<Body> added = new ArrayList<>();
+        Consumer<SyncedBodyEvent.Added> onAdded = event -> added.add(event.getReplica());
+        NeoForge.EVENT_BUS.addListener(SyncedBodyEvent.Added.class, onAdded);
+        try (Stage stage = new Stage(helper)) {
+            Vec3 c = stage.centre;
+            Body standIn = standInBody(stage, c.x + 1, c.y + 0.4, c.z);
+            stage.physics.sync().standIn(OTHER_TAG, "crate", standIn);
+            stage.spawn(1, c.x + 1, c.y + 0.4, c.z, OTHER_TAG);
+            helper.assertTrue(stage.physics.sync().replica(1) == null, "sent after: put away");
+            helper.assertTrue(added.isEmpty(), "never said to have come");
+            stage.spawn(1, c.x + 2, c.y + 0.4, c.z, OTHER_TAG);
+            helper.assertTrue(stage.physics.sync().replica(1) == null, "sent afresh: put away again");
+            helper.assertTrue(added.isEmpty(), "and not said to have come either");
+
+            standIn.destroy();
+            stage.physics.sync().beforeSteps(1 / 20f);
+            Body replica = stage.physics.sync().replica(1);
+            helper.assertTrue(replica != null && added.contains(replica), "its stand-in gone: the replica back");
+            double x = replica.position(new Vector3d()).x - c.x;
+            helper.assertTrue(Math.abs(x - 2) < 0.01, "as last sent: " + x);
+        } finally {
+            NeoForge.EVENT_BUS.unregister(onAdded);
+        }
+        helper.succeed();
+    }
+
+    /**
+     * The server retagging a body stood in for: on the replica put away, whom the stand-in lets through as the server's
+     * body does, and the body sent afresh under its new tag still waits for the stand-in.
+     */
+    @GameTest(template = "empty", batch = "minebox3d_predicted", timeoutTicks = 100)
+    @PrefixGameTestTemplate(false)
+    public static void aRetagReachesTheStandInAndTheReplicaItKeeps(GameTestHelper helper) {
+        try (Stage stage = new Stage(helper)) {
+            Vec3 c = stage.centre;
+            stage.spawn(1, c.x + 1, c.y + 0.4, c.z, OTHER_TAG);
+            Body replica = stage.physics.sync().replica(1);
+            Body standIn = standInBody(stage, c.x + 1, c.y + 0.4, c.z);
+            stage.physics.sync().standIn(OTHER_TAG, "crate", standIn);
+            long retagged = 1L << 62 | 9;
+            stage.retag(1, retagged, 42L);
+            helper.assertTrue(
+                    replica.tag() == retagged && Arrays.equals(replica.moreIgnoredTags(), new long[] {42L}),
+                    "the replica kept retagged");
+            helper.assertTrue(
+                    Arrays.equals(standIn.moreIgnoredTags(), new long[] {42L}), "the stand-in lets the same through");
+            stage.spawn(1, c.x + 2, c.y + 0.4, c.z, retagged);
+            helper.assertTrue(
+                    stage.physics.sync().replica(1) == null
+                            && stage.physics.sync().bodyFor(1) == standIn,
+                    "sent afresh under its new tag: still stood in for");
+        }
+        helper.succeed();
+    }
+
+    /**
+     * The server's word of a body stood in for, with no frame of the predictor's to hold it against: nothing run again
+     * from it, the stand-in run on as it was; kept, where the replica comes back to.
+     */
+    @GameTest(template = "empty", batch = "minebox3d_predicted", timeoutTicks = 100)
+    @PrefixGameTestTemplate(false)
+    public static void aStandInsWordWithNoFrameIsKeptNotHeldAgainstIt(GameTestHelper helper) {
+        try (Stage stage = new Stage(helper)) {
+            Vec3 c = stage.centre;
+            stage.spawn(1, c.x + 1, c.y + 0.4, c.z, OTHER_TAG);
+            stage.physics.sync().beforeSteps(1 / 20f);
+            stage.ticks(helper, 3);
+            Body replica = stage.physics.sync().replica(1);
+            Body standIn = standInBody(stage, c.x + 1, c.y + 0.4, c.z);
+            stage.physics.sync().standIn(OTHER_TAG, "crate", standIn);
+            stage.tick();
+            int before = stage.physics.rewind().resimulations();
+            stage.physics
+                    .sync()
+                    .apply(new BodySyncPayload(
+                            List.of(),
+                            List.of(Stage.state(1, c.x + 3, c.y + 0.4, c.z)),
+                            new int[0],
+                            false,
+                            stage.physics.ticks(),
+                            BodySyncPayload.NO_FRAME));
+            stage.tick();
+            helper.assertTrue(stage.physics.rewind().resimulations() == before, "nothing run again");
+            double x = standIn.position(new Vector3d()).x - c.x;
+            helper.assertTrue(Math.abs(x - 1) < 0.05, "the stand-in run on as it was: " + x);
+            stage.physics.sync().stopStandingIn(standIn);
+            standIn.destroy();
+            x = replica.position(new Vector3d()).x - c.x;
+            helper.assertTrue(Math.abs(x - 3) < 0.01, "the replica back where that word said: " + x);
+        }
+        helper.succeed();
+    }
+
     @GameTest(template = "empty", batch = "minebox3d_predicted", timeoutTicks = 100)
     @PrefixGameTestTemplate(false)
     public static void withNothingPredictingTheReplicasFollowAsEver(GameTestHelper helper) {

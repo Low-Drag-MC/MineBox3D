@@ -157,6 +157,19 @@ public final class RewindHistory {
         return out.set(r[4 * slot], r[4 * slot + 1], r[4 * slot + 2], r[4 * slot + 3]);
     }
 
+    /** The first tick from {@code from} till {@code to}, not including it, the body's state is held at; none: MIN_VALUE. */
+    public long firstHeld(Body body, long from, long to) {
+        Track track = tracks.get(body);
+        if (track != null) {
+            for (long tick = from; tick < to; tick++) {
+                if (track.ticks[slot(tick)] == tick) {
+                    return tick;
+                }
+            }
+        }
+        return Long.MIN_VALUE;
+    }
+
     /** The bodies with something held. */
     public Set<Body> bodies() {
         return Collections.unmodifiableSet(tracks.keySet());
@@ -164,6 +177,20 @@ public final class RewindHistory {
 
     public void forget(Body body) {
         tracks.remove(body);
+    }
+
+    /**
+     * What was held of {@code from} is {@code to}'s from now on, one body taking the other's place; {@code from}'s let go
+     * of where {@code to} already has its own.
+     *
+     * @return whether {@code from}'s went to {@code to}
+     */
+    public boolean handOver(Body from, Body to) {
+        if (from == to) {
+            return false;
+        }
+        Track track = tracks.remove(from);
+        return track != null && tracks.putIfAbsent(to, track) == null;
     }
 
     /** Lets go of every body destroyed since. */

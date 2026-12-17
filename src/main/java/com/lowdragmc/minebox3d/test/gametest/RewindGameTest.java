@@ -247,6 +247,64 @@ public final class RewindGameTest {
         helper.succeed();
     }
 
+    /**
+     * A body first held part way through what is run again — come into the bubble then — is in the run from there, from
+     * where it was held: here where the server said it was, a block on; out of it before, not stepped from where it is
+     * now. One held part way and put out of the simulation since is left out, and stays out.
+     */
+    @GameTest(template = "empty", batch = "minebox3d_rewind", timeoutTicks = 100)
+    @PrefixGameTestTemplate(false)
+    public static void aBodyHeldOnlyFromPartWayJoinsTheRunThere(GameTestHelper helper) {
+        try (Stage stage = new Stage(helper)) {
+            Body late = stage.crate(stage.centre.x + 20, stage.centre.y + 10, stage.centre.z);
+            Body putOut = stage.crate(stage.centre.x + 20, stage.centre.y + 10, stage.centre.z + 5);
+            stage.physics.rewind().watch("test", () -> stage.centre);
+            stage.ticks(helper, 4);
+            // into the bubble, clear of the stack, the slider and each other
+            late.setTransform(stage.centre.x + 2, stage.centre.y + 5, stage.centre.z, new Quaternionf());
+            late.setLinearVelocity(0, 0, 0);
+            putOut.setTransform(stage.centre.x - 3, stage.centre.y + 5, stage.centre.z - 3, new Quaternionf());
+            putOut.setLinearVelocity(0, 0, 0);
+            stage.ticks(helper, 1);
+            long in = stage.physics.ticks();
+            stage.ticks(helper, 4);
+            var history = stage.physics.rewind().history();
+            helper.assertTrue(!history.has(in - 1, late) && history.has(in, late), "held from part way");
+            helper.assertTrue(history.has(in, putOut), "the other held from part way too");
+            putOut.setEnabled(false);
+            Vector3d putOutAt = putOut.position(new Vector3d());
+            Vector3d was = history.position(in, late, new Vector3d());
+            Quaternionf turned = history.rotation(in, late, new Quaternionf());
+            helper.assertTrue(
+                    stage.physics
+                            .rewind()
+                            .know(
+                                    in, late, was.x + 1, was.y, was.z, turned.x, turned.y, turned.z, turned.w, 0, 0, 0,
+                                    0, 0, 0),
+                    "the server's word: a block on");
+            List<Long> inOn = new ArrayList<>();
+            stage.physics.addTickListener(new LevelPhysics.TickListener() {
+                @Override
+                public void beforeResimTick(LevelPhysics physics, long tick) {
+                    if (late.isEnabled()) {
+                        inOn.add(tick);
+                    }
+                }
+            });
+            double before = late.position(new Vector3d()).x;
+            helper.assertTrue(stage.physics.rewind().resimulate(in - 2), "run again from before it came");
+            double moved = late.position(new Vector3d()).x - before;
+            helper.assertTrue(Math.abs(moved - 1) < 0.01, "in the run from where it was held: " + moved);
+            helper.assertTrue(
+                    !inOn.isEmpty() && inOn.getFirst() == in + 1 && inOn.size() == stage.physics.ticks() - in,
+                    "in the run from the tick after it was held, not before: " + inOn + " held at " + in);
+            helper.assertTrue(
+                    !putOut.isEnabled() && putOut.position(new Vector3d()).distance(putOutAt) < 1e-9,
+                    "the one put out left out");
+        }
+        helper.succeed();
+    }
+
     /** A long deck reaching under what is watched is held, though where it is — its middle — is far off. */
     @GameTest(template = "empty", batch = "minebox3d_rewind", timeoutTicks = 100)
     @PrefixGameTestTemplate(false)

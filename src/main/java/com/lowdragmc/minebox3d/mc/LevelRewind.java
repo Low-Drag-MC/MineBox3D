@@ -7,6 +7,7 @@ import com.lowdragmc.minebox3d.physics.RewindHistory;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.IdentityHashMap;
+import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -121,14 +122,19 @@ public final class LevelRewind {
      */
     private static boolean near(float[] bounds, List<Vec3> centres) {
         for (Vec3 centre : centres) {
-            double dx = Math.max(0, Math.max(bounds[0] - centre.x, centre.x - bounds[3]));
-            double dy = Math.max(0, Math.max(bounds[1] - centre.y, centre.y - bounds[4]));
-            double dz = Math.max(0, Math.max(bounds[2] - centre.z, centre.z - bounds[5]));
-            if (dx * dx + dy * dy + dz * dz <= BUBBLE_RADIUS * BUBBLE_RADIUS) {
+            if (distanceSquared(bounds, centre) <= BUBBLE_RADIUS * BUBBLE_RADIUS) {
                 return true;
             }
         }
         return false;
+    }
+
+    /** How far {@code centre} is from the box {@code bounds} ({@link Body#bounds}), squared; zero inside it. */
+    public static double distanceSquared(float[] bounds, Vec3 centre) {
+        double dx = Math.max(0, Math.max(bounds[0] - centre.x, centre.x - bounds[3]));
+        double dy = Math.max(0, Math.max(bounds[1] - centre.y, centre.y - bounds[4]));
+        double dz = Math.max(0, Math.max(bounds[2] - centre.z, centre.z - bounds[5]));
+        return dx * dx + dy * dy + dz * dz;
     }
 
     /**
@@ -176,6 +182,59 @@ public final class LevelRewind {
     }
 
     /**
+     * {@code to} takes {@code from}'s place in what is held — a body standing in for a replica — so a run from before
+     * the swap has it in, where {@code from} was then and known where {@code from} was. Where {@code to} has its own
+     * already, {@code from}'s is let go.
+     */
+    public void handOver(Body from, Body to) {
+        if (from == to) {
+            return;
+        }
+        boolean moved = history.handOver(from, to);
+        for (Set<Body> bodies : known.values()) {
+            if (bodies.remove(from) && moved) {
+                bodies.add(to);
+            }
+        }
+    }
+
+    /**
+     * A body new to the bubble — one standing in for a replica from now on — known to have been where the server last
+     * said at the end of {@code tick}: held there, and the ticks since run again with it in, so it is where they would
+     * have taken it rather than where the server had it a round trip ago. A run from further back has it where it was
+     * then only if it took over a body that was there ({@link #handOver}).
+     *
+     * @return false, nothing held, where the ticks after {@code tick} cannot be run again ({@link #canResimulateFrom}:
+     *         nothing watched or recorded yet, {@code tick} the last recorded or later, or older than the history): the
+     *         caller puts it there itself
+     */
+    public boolean enter(
+            long tick,
+            Body body,
+            double x,
+            double y,
+            double z,
+            float qx,
+            float qy,
+            float qz,
+            float qw,
+            float vx,
+            float vy,
+            float vz,
+            float wx,
+            float wy,
+            float wz) {
+        if (!canResimulateFrom(tick + 1)) {
+            return false;
+        }
+        history.put(tick, body, x, y, z, qx, qy, qz, qw, vx, vy, vz, wx, wy, wz, true);
+        known.computeIfAbsent(tick, t -> Collections.newSetFromMap(new IdentityHashMap<>()))
+                .add(body);
+        requestResimulation(tick + 1);
+        return true;
+    }
+
+    /**
      * Asks for the ticks from {@code from} on to be simulated again at the start of the next tick, before anything is
      * given that tick's targets; asked twice, from the earlier.
      */
@@ -209,8 +268,9 @@ public final class LevelRewind {
      * recorded run again: each tick its listeners told before its steps
      * ({@link LevelPhysics.TickListener#beforeResimTick}) and after
      * ({@link LevelPhysics.TickListener#afterResimTick}), a kinematic body driven as it was, and every body then
-     * recorded anew — or, where its place for that tick is known ({@link #know}), put there. The rest of the world is
-     * out of the simulation meanwhile and put back after.
+     * recorded anew — or, where its place for that tick is known ({@link #know}), put there. A body first held at a
+     * tick of the run joins it there, out of it till then. The rest of the world is out of the simulation meanwhile and
+     * put back after.
      *
      * @return false, nothing touched, where that tick is not held — older than the history, or nothing watched then
      */
@@ -220,12 +280,26 @@ public final class LevelRewind {
             return false;
         }
         List<Body> inside = new ArrayList<>();
+        // the bodies first held at a tick of the run, out of it until then: come into the bubble, made, or taken over
+        // (a stand-in, enter), each in from where it was held at the end of that tick
+        Map<Body, Long> joining = new IdentityHashMap<>();
         for (Body body : history.bodies()) {
-            if (body.isValid() && history.has(from - 1, body)) {
+            if (!body.isValid()) {
+                continue;
+            }
+            if (history.has(from - 1, body)) {
                 inside.add(body);
+                continue;
+            }
+            if (!body.isEnabled()) {
+                continue; // put out of the simulation since: left out
+            }
+            long first = history.firstHeld(body, from, last);
+            if (first != Long.MIN_VALUE) {
+                joining.put(body, first);
             }
         }
-        if (inside.isEmpty()) {
+        if (inside.isEmpty() && joining.isEmpty()) {
             return false;
         }
         PhysicsWorld world = physics.world();
@@ -235,6 +309,15 @@ public final class LevelRewind {
             Vector3d p = body.position(new Vector3d());
             Quaternionf q = body.rotation(new Quaternionf());
             drawn.put(body, new double[] {p.x, p.y, p.z, q.x, q.y, q.z, q.w});
+        }
+        for (Body body : joining.keySet()) {
+            Vector3d p = body.position(new Vector3d());
+            Quaternionf q = body.rotation(new Quaternionf());
+            drawn.put(body, new double[] {p.x, p.y, p.z, q.x, q.y, q.z, q.w});
+        }
+        List<Body> waiting = new ArrayList<>(joining.keySet());
+        for (Body body : waiting) {
+            body.setEnabled(false);
         }
         // the rest still: out of the simulation, and back as they are after
         RewindHistory held = new RewindHistory(1);
@@ -253,6 +336,17 @@ public final class LevelRewind {
             Vector3d target = new Vector3d();
             Quaternionf turn = new Quaternionf();
             for (long tick = from; tick <= last; tick++) {
+                for (Iterator<Body> it = waiting.iterator(); it.hasNext(); ) {
+                    Body body = it.next();
+                    if (joining.get(body) == tick - 1) {
+                        it.remove();
+                        if (body.isValid()) {
+                            body.setEnabled(true);
+                            history.restore(tick - 1, body);
+                            inside.add(body);
+                        }
+                    }
+                }
                 physics.tellResim(true, tick);
                 for (Body body : inside) {
                     // a kinematic body is driven as it was: from the last tick's end to this one's
@@ -285,6 +379,12 @@ public final class LevelRewind {
                 if (body.isValid()) {
                     body.setEnabled(true);
                     held.restore(0, body);
+                }
+            }
+            // only where the run stopped short of them
+            for (Body body : waiting) {
+                if (body.isValid()) {
+                    body.setEnabled(true);
                 }
             }
             world.discardEvents();

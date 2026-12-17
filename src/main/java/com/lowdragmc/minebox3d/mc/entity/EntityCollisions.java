@@ -70,8 +70,9 @@ import org.joml.Vector3f;
  * {@link CollisionCategories#ENTITY} lets entities through) and not sensors, nor the bodies that never meet the entity
  * moving ({@link LevelBodies#ignores}, §17 and §27) — and none at all for an entity whose physics collision is off
  * ({@link EntityShapes#hasPhysicsCollision}). On a client its replicas of the server's bodies, with the server body's
- * mass ({@link SyncedBodies#serverMass}); a push its own player gives one is told to the server when the client moves
- * it ({@link SyncedRiders}). An entity whose moves push no body ({@link EntityAuthority#pushesBodies}) is stopped by
+ * mass ({@link SyncedBodies#serverMass}); a push its own player gives one, or a body standing in for one
+ * ({@link SyncedBodies#standIn}), is told to the server when the client moves it ({@link SyncedRiders}). An entity
+ * whose moves push no body ({@link EntityAuthority#pushesBodies}) is stopped by
  * them all, as by walls.
  *
  * <p>⚠️ Not what a client moves, on the server — a player, and what a player steers: the server takes the client's
@@ -1030,10 +1031,14 @@ public final class EntityCollisions {
                         iz = axis == Direction.Axis.Z ? impulse : 0;
                 if (!replica) {
                     body.applyLinearImpulse(ix, iy, iz, at.x, at.y, at.z);
-                } else if (entity.isControlledByLocalInstance() && EntityAuthority.clientMoves(entity)) {
-                    // told to the server, which takes this client's word for where it is; not simulated here — walked
-                    // on past what this client lacks (a body not synced), it would stand where the server holds the
-                    // body, and nothing would pull it back
+                }
+                if ((replica || SyncedBodies.isStandIn(body))
+                        && entity.isControlledByLocalInstance()
+                        && EntityAuthority.clientMoves(entity)) {
+                    // told to the server, which takes this client's word for where it is. A replica is not simulated
+                    // here — walked on past what this client lacks (a body not synced), it would stand where the
+                    // server holds the body, and nothing would pull it back; a stand-in is, and the server's is pushed
+                    // the same
                     physics.sync().riders().pushed(body, ix, iy, iz, at);
                 }
                 if (axis != Direction.Axis.Y && !stopped[i]) {

@@ -475,7 +475,7 @@ public final class SyncedRiders {
         reported[which] = id;
     }
 
-    /** A push this client's player gave a replica (EntityCollisions): told to the server after the tick. */
+    /** A push this client's player gave a replica or a stand-in (EntityCollisions): told to the server after the tick. */
     @ApiStatus.Internal
     public void pushed(Body replica, float ix, float iy, float iz, Vector3d at) {
         int id = SyncedBodies.networkId(replica);
@@ -517,14 +517,14 @@ public final class SyncedRiders {
                 it.remove();
                 continue;
             }
-            Body replica = physics.sync().replica(place.rider.body());
-            if (replica == null || EntityBases.carriesItself(entity)) {
-                place.letGo(entity); // its replica not here yet, or gone: Minecraft's packets meanwhile
+            Body body = physics.sync().bodyFor(place.rider.body());
+            if (body == null || EntityBases.carriesItself(entity)) {
+                place.letGo(entity); // its body not here yet, or gone: Minecraft's packets meanwhile
                 continue;
             }
             RiderPayload.Rider rider = place.rider;
-            replica.position(p);
-            replica.rotation(q);
+            body.position(p);
+            body.rotation(q);
             Vector3d at =
                     q.transform(new Vector3d(rider.x(), rider.y(), rider.z())).add(p);
             entity.setPos(at.x, at.y, at.z);
@@ -544,7 +544,7 @@ public final class SyncedRiders {
     /** Whether the server says the entity stands on a body here (client): kept there, its movement packets let go. */
     public boolean isPlaced(Entity entity) {
         Placed place = placed.get(entity.getId());
-        return place != null && physics.sync().replica(place.rider.body()) != null;
+        return place != null && physics.sync().bodyFor(place.rider.body()) != null;
     }
 
     /**

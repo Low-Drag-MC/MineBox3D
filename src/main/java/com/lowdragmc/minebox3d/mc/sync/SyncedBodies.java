@@ -27,6 +27,7 @@ import java.util.Collections;
 import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import net.minecraft.core.SectionPos;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.level.ChunkMap;
@@ -78,9 +79,10 @@ public final class SyncedBodies {
 
     /**
      * Round a predicting player's body, bodies are sent every tick, moved or not: its client holds each against where
-     * it ran it to (EntityStudio doc 61 §3.9). A little past the bubble its client runs again.
+     * it ran it to (EntityStudio doc 61 §3.9). A little past the bubble its client runs again. Measured to the body's
+     * bounds, as the bubble is: a long body reaches into it from further off than its origin says.
      */
-    private static final double PREDICTED_RADIUS = LevelRewind.BUBBLE_RADIUS + 2;
+    public static final double PREDICTED_RADIUS = LevelRewind.BUBBLE_RADIUS + 2;
 
     /**
      * What a mod whose players' clients predict their bodies says of each player, on the server (EntityStudio's physics
@@ -192,6 +194,277 @@ public final class SyncedBodies {
     /** How a body the server sent is told apart: what a predictor's {@link Predictor#isOwn} is asked of. */
     private record Sent(long tag, @Nullable String name) {}
 
+    /** The bodies standing in for replicas ({@link #standIn}), by the body, and by the network number they stand for. */
+    private final Map<Body, StandIn> standIns = new IdentityHashMap<>();
+
+    private final Int2ObjectOpenHashMap<StandIn> standInsById = new Int2ObjectOpenHashMap<>();
+
+    /**
+     * A body of this client's own standing in for the synced body so tagged and named, the replica it replaces put away,
+     * and the server's last state of it; its number -1 while the server has sent none (it comes later, or was taken
+     * away and comes again).
+     */
+    private static final class StandIn {
+        /** As the server last tagged the body: a retag carries over to the body sent afresh. */
+        long tag;
+
+        @Nullable
+        final String name;
+
+        final Body body;
+        int id = -1;
+
+        @Nullable
+        Body replica;
+
+        @Nullable
+        BodySyncPayload.State lastState;
+
+        /** This client's tick {@link #lastState} was for, as {@link Replica#latestTick}. */
+        long lastTick = Long.MIN_VALUE;
+
+        StandIn(long tag, @Nullable String name, Body body) {
+            this.tag = tag;
+            this.name = name;
+            this.body = body;
+        }
+
+        boolean standsFor(long tag, @Nullable String name) {
+            return this.tag == tag && Objects.equals(this.name, name);
+        }
+    }
+
+    /**
+     * Stands {@code body}, one of this client's own, in for the synced body so tagged and named: another player's
+     * vehicle or character run here round what predicts, as the server runs it — Unreal's resimulated simulated proxy
+     * (EntityStudio doc 61 §3.16). Until {@link #stopStandingIn} its replica is out of the simulation (two would push
+     * apart) and said to have gone, comes again the same way if the server sends the body afresh, and the server's
+     * states of it are held against {@code body} as a simulated replica's are ({@link LevelRewind#know}).
+     *
+     * <p>{@code body} starts where the server last said the body was, run on to now with the rest of the bubble when
+     * that was a tick the rewind still holds ({@link LevelRewind#enter}); where the server has sent none, where its maker
+     * put it. Client only; one stand-in a synced body, and the predictor's own body is never stood in for.
+     */
+    public void standIn(long tag, @Nullable String name, Body body) {
+        if (standIns.containsKey(body)) {
+            return;
+        }
+        StandIn standIn = new StandIn(tag, name, body);
+        standIns.put(body, standIn);
+        body.attach(StandIn.class, standIn);
+        int id = -1;
+        for (var entry : sent.int2ObjectEntrySet()) {
+            if (entry.getIntKey() != ownId
+                    && standIn.standsFor(
+                            entry.getValue().tag(), entry.getValue().name())) {
+                id = entry.getIntKey();
+                break;
+            }
+        }
+        if (id < 0 || standInsById.containsKey(id)) {
+            return;
+        }
+        List<Event> events = new ArrayList<>();
+        List<Body> gone = new ArrayList<>();
+        try (PhysicsWorld.Use use = physics.world().use()) {
+            Body replica = replicas.get(id);
+            Replica r = replica == null || !replica.isValid() ? null : replica.attachment(Replica.class);
+            putAwayFor(standIn, id, events, gone);
+            if (r != null) {
+                startWhereTheServerSaid(body, r);
+            }
+            postThenDestroy(events, gone);
+        }
+    }
+
+    /** {@code body} stands in no longer ({@link #standIn}): the replica back where the server last said, said to have come. */
+    public void stopStandingIn(Body body) {
+        StandIn standIn = standIns.remove(body);
+        if (standIn == null) {
+            return;
+        }
+        body.attach(StandIn.class, null);
+        List<Event> events = new ArrayList<>();
+        List<Body> gone = new ArrayList<>();
+        try (PhysicsWorld.Use use = physics.world().use()) {
+            bringBack(standIn, events, gone);
+            postThenDestroy(events, gone);
+        }
+    }
+
+    /** Whether {@code body} stands in for a replica now ({@link #standIn}). Client only. */
+    public static boolean isStandIn(Body body) {
+        return body.attachment(StandIn.class) != null;
+    }
+
+    /** The stand-in for the synced body so tagged and named, if there is one. */
+    @Nullable
+    private StandIn standInFor(long tag, @Nullable String name) {
+        for (StandIn standIn : standIns.values()) {
+            if (standIn.standsFor(tag, name)) {
+                return standIn;
+            }
+        }
+        return null;
+    }
+
+    /** The replica of body {@code id}, if any, out of the simulation and kept by {@code standIn}, which now stands for it. */
+    private void putAwayFor(StandIn standIn, int id, List<Event> events, List<Body> gone) {
+        standIn.id = id;
+        standInsById.put(id, standIn);
+        Body replica = replicas.remove(id);
+        if (replica == null || !replica.isValid()) {
+            return;
+        }
+        events.add(new SyncedBodyEvent.Removed(physics.level(), replica, id));
+        if (standIn.replica != null) {
+            gone.add(standIn.replica);
+        }
+        Replica r = replica.attachment(Replica.class);
+        if (r != null && r.simulated) {
+            simulate(replica, r, false);
+        }
+        replica.setEnabled(false);
+        // where it was recorded is where the stand-in was, for a run from before now
+        if (standIn.body.isValid()) {
+            physics.rewind().handOver(replica, standIn.body);
+        } else {
+            physics.rewind().history().forget(replica);
+        }
+        standIn.replica = replica;
+        standIn.lastState = r == null ? null : r.latest;
+        standIn.lastTick = r == null ? Long.MIN_VALUE : r.latestTick;
+        if (standIn.body.isValid()) {
+            standIn.body.setMoreIgnoredTags(replica.moreIgnoredTags());
+        }
+    }
+
+    /** See {@link #standIn}: where the server last said, and the ticks since run again, or there now. */
+    private void startWhereTheServerSaid(Body body, Replica r) {
+        BodySyncPayload.State s = r.latest;
+        if (s == null || !body.isValid()) {
+            return;
+        }
+        Quaternionf q = new Quaternionf(s.qx(), s.qy(), s.qz(), s.qw()).normalize();
+        if (r.latestTick != Long.MIN_VALUE
+                && physics.rewind()
+                        .enter(
+                                r.latestTick,
+                                body,
+                                s.x(),
+                                s.y(),
+                                s.z(),
+                                q.x,
+                                q.y,
+                                q.z,
+                                q.w,
+                                s.vx(),
+                                s.vy(),
+                                s.vz(),
+                                s.wx(),
+                                s.wy(),
+                                s.wz())) {
+            return;
+        }
+        body.setTransform(s.x(), s.y(), s.z(), q, true);
+        body.setLinearVelocity(s.vx(), s.vy(), s.vz());
+        body.setAngularVelocity(s.wx(), s.wy(), s.wz());
+    }
+
+    /** The replica {@code standIn} kept back where the server last said, and said to have come. */
+    private void bringBack(StandIn standIn, List<Event> events, List<Body> gone) {
+        if (standIn.id >= 0 && standInsById.get(standIn.id) == standIn) {
+            standInsById.remove(standIn.id);
+        }
+        Body body = standIn.replica;
+        BodySyncPayload.State s = standIn.lastState;
+        standIn.replica = null;
+        Replica r = body == null || !body.isValid() ? null : body.attachment(Replica.class);
+        if (r == null) {
+            return;
+        }
+        if (replicas.containsKey(r.id)) {
+            gone.add(body);
+            return;
+        }
+        body.setEnabled(true);
+        // the stand-in's record is not handed back: it is where this client ran the body, ahead of the server's word,
+        // and a run this tick would take the replica there. Recorded again from here on, as any replica new to it
+        if (s != null) {
+            body.setTransform(s.x(), s.y(), s.z(), new Quaternionf(s.qx(), s.qy(), s.qz(), s.qw()).normalize());
+            r.take(s);
+            // where a stand-in made again starts from
+            r.latest = s;
+            r.latestTick = standIn.lastTick;
+        }
+        r.queue.clear();
+        r.coasting = 0;
+        replicas.put(r.id, body);
+        events.add(new SyncedBodyEvent.Added(physics.level(), body, r.id));
+    }
+
+    /**
+     * Body {@code id} taken away by the server, or sent afresh: the replica its stand-in kept goes, and the stand-in waits
+     * for it to come again.
+     */
+    private void forgetStoodInReplica(int id, List<Body> gone) {
+        StandIn standIn = standInsById.remove(id);
+        if (standIn == null) {
+            return;
+        }
+        standIn.id = -1;
+        if (standIn.replica != null) {
+            gone.add(standIn.replica);
+        }
+        standIn.replica = null;
+        standIn.lastState = null;
+        standIn.lastTick = Long.MIN_VALUE;
+    }
+
+    /** What the server's word of body {@code id} goes to: its replica, or the one put away for what stands in for it. */
+    @Nullable
+    private Body keptOrReplica(int id) {
+        if (id == ownId) {
+            return ownReplica;
+        }
+        StandIn standIn = standInsById.get(id);
+        return standIn != null ? standIn.replica : replicas.get(id);
+    }
+
+    /** Stand-ins whose body went without being told to stop: their replicas back. */
+    private void bringBackForGoneStandIns() {
+        List<Event> events = null;
+        List<Body> gone = null;
+        for (var it = standIns.values().iterator(); it.hasNext(); ) {
+            StandIn standIn = it.next();
+            if (!standIn.body.isValid()) {
+                if (events == null) {
+                    events = new ArrayList<>();
+                    gone = new ArrayList<>();
+                }
+                it.remove();
+                bringBack(standIn, events, gone);
+            }
+        }
+        if (events != null) {
+            postThenDestroy(events, gone);
+        }
+    }
+
+    private static void postThenDestroy(List<Event> events, List<Body> gone) {
+        try {
+            for (Event event : events) {
+                NeoForge.EVENT_BUS.post(event);
+            }
+        } finally {
+            for (Body body : gone) {
+                if (body.isValid()) {
+                    body.destroy();
+                }
+            }
+        }
+    }
+
     /**
      * Sets what predicts this client's body — see {@link Predictor}; {@code null} when nothing does. Client only. Its
      * own body is looked for among all the server sent, so one that comes after another (its tree made again) finds it
@@ -226,17 +499,7 @@ public final class SyncedBodies {
             if (ownId >= 0) {
                 putAwayOwnReplica(physics.level(), ownId, events, gone);
             }
-            try {
-                for (Event event : events) {
-                    NeoForge.EVENT_BUS.post(event);
-                }
-            } finally {
-                for (Body body : gone) {
-                    if (body.isValid()) {
-                        body.destroy();
-                    }
-                }
-            }
+            postThenDestroy(events, gone);
         }
     }
 
@@ -280,6 +543,8 @@ public final class SyncedBodies {
             simulate(body, r, false);
         }
         body.setEnabled(false);
+        // a run from before now would put it back where it was recorded and step it beside the body that is it
+        physics.rewind().history().forget(body);
         ownReplica = body;
         ownState = null;
     }
@@ -365,14 +630,21 @@ public final class SyncedBodies {
 
     // ---- either side -------------------------------------------------------------------------
 
-    /** A body's number on the network: a synced body's on the server, a replica's on the client; -1 for any other. */
+    /**
+     * A body's number on the network: a synced body's on the server; on the client a replica's, or the one a stand-in
+     * stands for ({@link #standIn}) once the server has sent it; -1 for any other.
+     */
     public static int networkId(Body body) {
         Synced synced = body.attachment(Synced.class);
         if (synced != null) {
             return synced.id;
         }
         Replica replica = body.attachment(Replica.class);
-        return replica != null ? replica.id : -1;
+        if (replica != null) {
+            return replica.id;
+        }
+        StandIn standIn = body.attachment(StandIn.class);
+        return standIn != null ? standIn.id : -1;
     }
 
     public static boolean isReplica(Body body) {
@@ -441,6 +713,20 @@ public final class SyncedBodies {
         return replicas.get(networkId);
     }
 
+    /**
+     * What is the body with that network number here: its replica, or the body standing in for it ({@link #standIn});
+     * {@code null} for neither. Client only.
+     */
+    @Nullable
+    public Body bodyFor(int networkId) {
+        Body replica = replicas.get(networkId);
+        if (replica != null) {
+            return replica;
+        }
+        StandIn standIn = standInsById.get(networkId);
+        return standIn != null && standIn.body.isValid() ? standIn.body : null;
+    }
+
     /** Every replica now. Client only. */
     public Collection<Body> replicas() {
         return Collections.unmodifiableCollection(replicas.values());
@@ -479,9 +765,11 @@ public final class SyncedBodies {
                     ownId = -1;
                     forgetOwnReplica(gone);
                 }
+                forgetStoodInReplica(id, gone);
             }
             for (BodySyncPayload.Spawn spawn : payload.spawns()) {
                 remove(level, spawn.id(), events, gone);
+                forgetStoodInReplica(spawn.id(), gone);
                 sent.put(spawn.id(), new Sent(spawn.tag(), spawn.name()));
                 Body body = build(world, spawn, categories);
                 if (predictor != null && predictor.isOwn(spawn.tag(), spawn.name())) {
@@ -497,12 +785,19 @@ public final class SyncedBodies {
                 }
                 if (body != null) {
                     replicas.put(spawn.id(), body);
+                    StandIn standIn = standInFor(spawn.tag(), spawn.name());
+                    if (standIn != null && standIn.id < 0) {
+                        // sent afresh, or first sent, while a body here stands in for it: put away as soon as made,
+                        // never said to have come
+                        putAwayFor(standIn, spawn.id(), new ArrayList<>(), gone);
+                        continue;
+                    }
                     events.add(new SyncedBodyEvent.Added(level, body, spawn.id()));
                 }
             }
             // how a body moves besides its mass, changed: on the replica as it is, simulated here from now on by it
             for (BodySyncPayload.Tuning tuning : payload.tunings()) {
-                Body body = tuning.id() == ownId ? ownReplica : replicas.get(tuning.id());
+                Body body = keptOrReplica(tuning.id());
                 Replica replica = body == null ? null : body.attachment(Replica.class);
                 if (replica != null && tuning.dynamics().isUsable()) {
                     replica.dynamics = tuning.dynamics();
@@ -513,12 +808,19 @@ public final class SyncedBodies {
             }
             // what a body meets, changed: on the replica as it is, its touching pairs let go and found again
             for (BodySyncPayload.Retag retag : payload.retags()) {
-                Body body = retag.id() == ownId ? ownReplica : replicas.get(retag.id());
+                Body body = keptOrReplica(retag.id());
                 if (body != null && body.isValid()) {
                     body.setTags(retag.tag(), retag.ignoredTag(), retag.moreIgnoredTags());
                 }
                 if (retag.id() == ownId) {
                     letThroughAsTheServerSays(retag.moreIgnoredTags());
+                }
+                StandIn standIn = standInsById.get(retag.id());
+                if (standIn != null) {
+                    standIn.tag = retag.tag();
+                    if (standIn.body.isValid()) {
+                        standIn.body.setMoreIgnoredTags(retag.moreIgnoredTags());
+                    }
                 }
                 Sent was = sent.get(retag.id());
                 if (was != null) {
@@ -541,11 +843,22 @@ public final class SyncedBodies {
                     }
                     continue;
                 }
+                StandIn standIn = standInsById.get(state.id());
+                if (standIn != null) {
+                    standIn.lastState = state;
+                    standIn.lastTick = local;
+                    if (standIn.body.isValid() && local != Long.MIN_VALUE) {
+                        know(local, standIn.body, state);
+                    }
+                    continue;
+                }
                 Body body = replicas.get(state.id());
                 Replica replica = body == null ? null : body.attachment(Replica.class);
                 if (replica == null) {
                     continue;
                 }
+                replica.latest = state;
+                replica.latestTick = local;
                 if (replica.simulated && local != Long.MIN_VALUE) {
                     replica.take(state);
                     know(local, body, state);
@@ -556,17 +869,7 @@ public final class SyncedBodies {
                     replica.queue.poll();
                 }
             }
-            try {
-                for (Event event : events) {
-                    NeoForge.EVENT_BUS.post(event);
-                }
-            } finally {
-                for (Body body : gone) {
-                    if (body.isValid()) {
-                        body.destroy();
-                    }
-                }
-            }
+            postThenDestroy(events, gone);
         }
     }
 
@@ -620,6 +923,7 @@ public final class SyncedBodies {
         }
         Replica replica = new Replica(spawn.id());
         replica.take(s);
+        replica.latest = s;
         replica.dynamics = spawn.dynamics() != null && spawn.dynamics().isUsable() ? spawn.dynamics() : null;
         Vector3f centre = spawn.centre();
         replica.centre = centre != null && Float.isFinite(centre.x + centre.y + centre.z) ? centre : null;
@@ -651,6 +955,9 @@ public final class SyncedBodies {
      */
     @ApiStatus.Internal
     public void beforeSteps(float timeStep) {
+        if (!standIns.isEmpty()) {
+            bringBackForGoneStandIns();
+        }
         Vector3d position = new Vector3d();
         Quaternionf rotation = new Quaternionf();
         Vec3 centre = predictor == null ? null : predictor.centre();
@@ -904,7 +1211,7 @@ public final class SyncedBodies {
             List<BodySyncPayload.State> states = null;
             List<BodySyncPayload.Tuning> tunings = null;
             List<BodySyncPayload.Retag> retags = null;
-            Vector3d at = new Vector3d();
+            float[] bounds = new float[6];
             for (var it = known.int2IntEntrySet().fastIterator(); it.hasNext(); ) {
                 var entry = it.next();
                 Body body = visible.get(entry.getIntKey());
@@ -941,7 +1248,7 @@ public final class SyncedBodies {
                 }
                 if (s.changed
                         || centre != null
-                                && body.position(at).distanceSquared(centre.x, centre.y, centre.z)
+                                && LevelRewind.distanceSquared(body.bounds(bounds), centre)
                                         <= PREDICTED_RADIUS * PREDICTED_RADIUS) {
                     (states == null ? states = new ArrayList<>() : states).add(seenBy(s.state, body, own));
                 }
@@ -1173,6 +1480,15 @@ public final class SyncedBodies {
 
         @Nullable
         Vector3f centre;
+
+        /**
+         * The newest state the server sent, queued or not, and this client's tick it was for ({@link Long#MIN_VALUE}
+         * where no predictor could say): where a body standing in for it starts ({@link #standIn}).
+         */
+        @Nullable
+        BodySyncPayload.State latest;
+
+        long latestTick = Long.MIN_VALUE;
 
         Replica(int id) {
             this.id = id;
