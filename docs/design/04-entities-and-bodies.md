@@ -624,3 +624,17 @@ EntityStudio 58-3b review（两个只读 opus 并行）里原生扫掠的一高�
     - 预测者自己的刚体换了（车身重建，或直接换一个预测者），服务端的「放谁过」要等下一次变化才到。⇒ 客户端记住服务端最近一次给自己那个刚体的「多的」那组，`beforeSteps` 发现自己的刚体换了就再放一次。`PredictedReplicaGameTest` 那条加两段（重建、直接换预测者）。
     - `LevelBodies` 类注释和 `ignoreEntity` 说明：「一个实体」→「几个实体」；写明名单不计数，谁撤回都算撤回。
   - 低，记下不修：服务端上新建的刚体要等 ES 下一个关卡 tick 才放行（ES 那边，见 EntityStudio doc 80 §11.20 十五）。
+
+## 28. 替身：客户端自己跑别人预测的刚体（2026-12-16～17，worktree `proxy-stand-ins`，为 EntityStudio doc 61 §3.16–3.19）
+
+- 需求：EntityStudio 撞车实测，自己的车画在「现在」，别人的车是按服务端过去画的副本、在预测里是一堵运动学的墙，两车在时间上差一个往返。用户选「客户端跑对面的物理 mover（通用）」：别人的物理移动在本客户端和自己同一条时间线上跑（UE networked physics 的 resimulation 模式）。MineBox3D 这边要做的是：让一个本地刚体顶替同步副本，并且能进出回滚重跑。
+- 做法：
+  - `SyncedBodies.standIn(tag, name, body)` / `stopStandingIn(body)`：本地刚体顶替同步副本，副本移出模拟；服务端发来的状态照常进副本的 `latest`，拿去比较，超阈值（0.1 格 / 4°）由 `LevelRewind.know` 要求重跑。替身用附件标记（`isStandIn`），`networkId` 给出它替的那个 id，`bodyFor(id)` 按 id 找当前在模拟里的那个（替身或副本）。骑乘（`SyncedRiders`）、推挤（`EntityCollisions`）都按这个找，所以站在 / 推着别人的车走的是替身；本地控制的实体推替身也报给服务端（和推副本一样）。
+  - `LevelRewind.enter`：替身收进时从服务端最后说的那一帧开始跑到现在（那一帧记为「已知」）。`LevelRewind.handOver` / `RewindHistory.handOver`：接手时连同副本的录像和「已知」标记一起拿过来，同一 tick 别处要求从更早的 tick 重跑时替身也在里面。放回时不交回（替身那段是本客户端跑出来的、比服务端超前），副本回到服务端最后说的状态、刷新 `latest / latestTick`，历史从这里重新记。
+  - **重跑开始时没有记录、中途某 tick 才有记录的刚体，从那一 tick 加入重跑**（`RewindHistory.firstHeld`），之前那几 tick 移出模拟。以前这种刚体整轮被排除、跑完放回原样。对所有中途进入气泡的刚体都生效（自加项，EntityStudio doc 61 §3.16 写了）。
+  - `PREDICTED_RADIUS` 公开、改为量到包围盒（`LevelRewind.distanceSquared`）。
+  - 服务端重新打标签（§27 的 `Retag`）时替身那份也跟着改；替身先被销毁时，副本在下一步之前带回来（`bringBackForGoneStandIns`）。
+  - 线格式没变，同步协议号不动。
+- 测试：GameTest `PredictedReplicaGameTest` 八个替身测试（顶替到放开、从服务端那帧跑到现在、在更早开始的重跑里、再收进从最新状态起步、没有可重跑时从服务端那帧起步、重发 / 销毁时交回、`Retag` 到替身和它留着的副本、没帧的状态记下不算偏差），`RewindGameTest.aBodyHeldOnlyFromPartWayJoinsTheRunThere`。JUnit 全过、GameTest 126/126、MP 3/3（75 项）；EntityStudio 侧的联机（替身推箱子、人群、卡顿）见 EntityStudio doc 61 §3.16–3.19。
+- review（EntityStudio 那边两轮 opus 只读，一并看了这里）：上面「放回时不交回」「`handOver` 只在真挪了历史时挪已知标记、自己交给自己直接返回」「`Retag` 到替身」「替身先销毁」「推替身报服务端」都是 review 修的。
+- 提交 `f568efb` + 这节文档（`main` 已快进，未 push）；fork 子模块没动。本地发布 `21.1.0.5.3` 给 EntityStudio 编译，mod 版本号没动（用户管）。
