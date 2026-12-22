@@ -1,5 +1,6 @@
 package com.lowdragmc.minebox3d.mixin;
 
+import com.llamalad7.mixinextras.injector.ModifyReturnValue;
 import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
 import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
 import com.lowdragmc.minebox3d.mc.entity.EntityBases;
@@ -44,7 +45,7 @@ public abstract class EntityMixin implements EntityBases.Holder {
 
     @Inject(method = "move", at = @At("HEAD"))
     private void minebox3d$beginMove(MoverType type, Vec3 motion, CallbackInfo ci) {
-        EntityCollisions.beginMove((Entity) (Object) this, motion);
+        EntityCollisions.beginMove((Entity) (Object) this, type, motion);
     }
 
     @Inject(method = "move", at = @At("RETURN"))
@@ -57,10 +58,13 @@ public abstract class EntityMixin implements EntityBases.Holder {
         EntityCollisions.collide(motion);
     }
 
-    /** Whether it stepped up: what it stepped over is not pushed. */
-    @Inject(method = "collide", at = @At("RETURN"))
-    private void minebox3d$collided(Vec3 motion, CallbackInfoReturnable<Vec3> cir) {
-        EntityCollisions.collided(cir.getReturnValue());
+    /**
+     * Whether it stepped up: what it stepped over is not pushed. And, on the server, what a client moves held up by the
+     * body it stands on there.
+     */
+    @ModifyReturnValue(method = "collide", at = @At("RETURN"))
+    private Vec3 minebox3d$collided(Vec3 result, Vec3 motion) {
+        return EntityCollisions.collided((Entity) (Object) this, motion, result);
     }
 
     /** The step-up's own sweeps. */

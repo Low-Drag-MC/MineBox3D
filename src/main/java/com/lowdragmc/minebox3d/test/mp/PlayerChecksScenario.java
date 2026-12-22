@@ -18,8 +18,10 @@ import com.lowdragmc.minebox3d.physics.BodyType;
 import com.lowdragmc.minebox3d.physics.Geometry;
 import com.lowdragmc.minebox3d.physics.ShapeDef;
 import net.minecraft.network.chat.Component;
+import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.EntityType;
+import net.minecraft.world.entity.RelativeMovement;
 import net.minecraft.world.entity.vehicle.Boat;
 import net.minecraft.world.level.GameType;
 import net.minecraft.world.phys.Vec3;
@@ -236,6 +238,26 @@ public class PlayerChecksScenario implements MPScenario {
                             double above = MpClient.self().getY() - (GROUND + 10.25);
                             ctx.check("A's feet on the wide deck's top", above > 0 && above < 0.02, "(0, 0.02)", above);
                         }))
+                .serverSettle(10)
+                .server("A put right where it stands", sc -> {
+                    sc.put("put.air", 0);
+                    sc.put("put.ticks", 0);
+                    ServerPlayer a = sc.player("A");
+                    // relative, as "/tp ~ ~ ~": its client goes on standing through it, with nothing new to tell
+                    a.connection.teleport(a.getX(), a.getY(), a.getZ(), a.getYRot(), a.getXRot(), RelativeMovement.ALL);
+                })
+                .serverWaitUntil("a second and a half, the ticks A was in the air counted", sc -> {
+                    if (!sc.player("A").onGround()) {
+                        sc.put("put.air", (int) sc.get("put.air") + 1);
+                    }
+                    int ticks = (int) sc.get("put.ticks") + 1;
+                    sc.put("put.ticks", ticks);
+                    return ticks >= 30;
+                })
+                .server("A is back on the ground as soon as its client has said so", sc -> {
+                    int air = sc.get("put.air");
+                    sc.check("in the air for the round trip at most", air < 10, "< 10 ticks", air);
+                })
                 .server("A in a boat on a synced deck", sc -> {
                     make(sc, RAFT, BodyType.KINEMATIC, 2.5, GROUND + 2.25, 20.5, 3, 0.25f, 2, 1); // its top at 2.5 up
                     Boat boat = EntityType.BOAT.create(sc.server().overworld());
@@ -271,6 +293,10 @@ public class PlayerChecksScenario implements MPScenario {
                             off < 0.2,
                             "< 0.2",
                             off);
+                    boolean onGround = boat(sc).onGround();
+                    sc.check("the boat on the ground", onGround, true, onGround);
+                    float fallen = boat(sc).fallDistance;
+                    sc.check("no fall gathered", fallen < 0.1f, "< 0.1", fallen);
                 })
                 .teardownServer("clean up", sc -> {
                     sc.player("A").stopRiding();

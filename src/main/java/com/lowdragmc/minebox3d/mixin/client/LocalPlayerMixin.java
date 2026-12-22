@@ -52,8 +52,15 @@ public abstract class LocalPlayerMixin {
         }
     }
 
+    /** Ticks since it last told where it is: from 20 it does whether it moved or not. */
+    @Shadow
+    private int positionReminder;
+
     @Inject(method = "sendPosition", at = @At("HEAD"))
     private void minebox3d$standing(CallbackInfo ci) {
+        if (SyncedRiders.tellsAgain()) {
+            positionReminder = 20;
+        }
         minebox3d$tell((Entity) (Object) this, false);
     }
 

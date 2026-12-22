@@ -227,7 +227,31 @@ public class PlayerOnBodyScenario implements MPScenario {
                         .x)
                 .fetch("stand.z", "where the stand stands on it", Double.class, sc -> offset(rider(sc), body(sc, DECK))
                         .z)
+                .serverSettle(5)
+                // standing still, A's client says where it is once a second: every tick between is the server's own
+                .serverWaitUntil("two seconds of A standing still, the ticks it was in the air counted", sc -> {
+                    Integer ticks = sc.get("still.ticks"), air = sc.get("still.air");
+                    sc.put(
+                            "still.air",
+                            (air == null ? 0 : air) + (sc.player("A").onGround() ? 0 : 1));
+                    sc.put("still.ticks", ticks == null ? 1 : ticks + 1);
+                    return ticks != null && ticks >= 40;
+                })
+                .server("A stands on the deck to the server too", sc -> {
+                    int air = sc.get("still.air");
+                    sc.check("no tick the server had A in the air", air == 0, 0, air);
+                    double down = sc.player("A").getDeltaMovement().y;
+                    sc.check("nor falling faster and faster", down > -0.1, "> -0.1", down);
+                })
+                .client("B", "B sees A on the ground", b -> b.waitUntil(
+                                "A in sight",
+                                ctx -> MpClient.player("A") != null && MpClient.isPlaced(MpClient.player("A")))
+                        .step("on the ground", ctx -> {
+                            boolean onGround = MpClient.player("A").onGround();
+                            ctx.check("A on the ground, as B sees it", onGround, true, onGround);
+                        }))
                 .server("the deck sets off along x at 4 m/s", sc -> {
+                    sc.put("ride.air", 0);
                     Vec3 start = offset(sc.player("A"), body(sc, DECK));
                     sc.put("start.x", start.x);
                     sc.put("start.z", start.z);
@@ -274,6 +298,9 @@ public class PlayerOnBodyScenario implements MPScenario {
                     if (getField(sc, sc.player("A").connection, "awaitingPositionFromClient") != null) {
                         sc.put("ride.corrections", (int) sc.get("ride.corrections") + 1);
                     }
+                    if (!sc.player("A").onGround()) {
+                        sc.put("ride.air", (int) sc.get("ride.air") + 1);
+                    }
                     int ticks = (int) sc.get("ride.ticks") + 1;
                     sc.put("ride.ticks", ticks);
                     return ticks >= 40;
@@ -283,6 +310,8 @@ public class PlayerOnBodyScenario implements MPScenario {
                     deck.setLinearVelocity(0, 0, 0);
                     int corrections = sc.get("ride.corrections");
                     sc.check("no tick the server was setting A back", corrections == 0, 0, corrections);
+                    int air = sc.get("ride.air");
+                    sc.check("nor had A in the air", air == 0, 0, air);
                     Vec3 now = offset(sc.player("A"), deck);
                     double off = Math.hypot(now.x - (double) sc.get("start.x"), now.z - (double) sc.get("start.z"));
                     sc.check(

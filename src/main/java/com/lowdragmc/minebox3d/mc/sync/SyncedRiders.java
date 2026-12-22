@@ -93,6 +93,8 @@ public final class SyncedRiders {
     private final int[] reported = {-1, -1};
     private static boolean held;
     private static int heldTicks;
+    /** put somewhere since its last move packet: {@link #tellsAgain} */
+    private static boolean put;
 
     SyncedRiders(LevelPhysics physics) {
         this.physics = physics;
@@ -430,6 +432,20 @@ public final class SyncedRiders {
     public static void putHere(boolean canTell) {
         held = canTell;
         heldTicks = 0;
+        put = canTell;
+    }
+
+    /**
+     * Whether this client's next move packet tells where its player is though it has not moved, once after the server
+     * put it somewhere: Minecraft's answer to that says "in the air" whatever is under the player, and one that stood
+     * still through it would say no more for up to a second — in the air on the server all that while
+     * (EntityCollisions.collided).
+     */
+    @ApiStatus.Internal
+    public static boolean tellsAgain() {
+        boolean again = put;
+        put = false;
+        return again;
     }
 
     /** Whether this client's player is held this tick: waiting for the bodies around it, not for ever. */

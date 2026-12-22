@@ -27,14 +27,37 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
  * <li>its move — or its vehicle's — is put in the server's frame before it is checked: the position the move handler
  * reads is where on the server's body the client said, right before, that it stands (SyncedRiders.convert);</li>
  * <li>a body under it is something around, for the flying kick;</li>
- * <li>wherever the server puts it, its client is told when the bodies around are sent (SyncedRiders.putSomewhere).</li>
+ * <li>wherever the server puts it, its client is told when the bodies around are sent (SyncedRiders.putSomewhere);</li>
+ * <li>whether its client last said it is on the ground is kept, for the server's own run of the player, which meets no
+ * bodies (EntityCollisions.collided, §29).</li>
  * </ul>
  */
 @Mixin(ServerGamePacketListenerImpl.class)
-public abstract class ServerGamePacketListenerImplMixin {
+public abstract class ServerGamePacketListenerImplMixin implements EntityCollisions.ClientWord {
 
     @Shadow
     public ServerPlayer player;
+
+    /** Kept here, not read off the player: what the server's own run leaves there is not the client's word. */
+    @Unique
+    private boolean minebox3d$saysOnGround;
+
+    @Override
+    public boolean minebox3d$saysOnGround() {
+        return minebox3d$saysOnGround;
+    }
+
+    /** Of a move the server took: one it refused says nothing of where the player is. */
+    @Inject(
+            method = "handleMovePlayer",
+            at =
+                    @At(
+                            value = "INVOKE",
+                            target =
+                                    "Lnet/minecraft/server/level/ServerPlayer;setOnGroundWithMovement(ZLnet/minecraft/world/phys/Vec3;)V"))
+    private void minebox3d$keepWord(ServerboundMovePlayerPacket packet, CallbackInfo ci) {
+        minebox3d$saysOnGround = packet.isOnGround();
+    }
 
     /** The move's position in the server's frame, between reading its x and its z. */
     @Unique
@@ -127,6 +150,7 @@ public abstract class ServerGamePacketListenerImplMixin {
     @Inject(method = "teleport(DDDFFLjava/util/Set;)V", at = @At("RETURN"))
     private void minebox3d$putSomewhere(
             double x, double y, double z, float yaw, float pitch, Set<RelativeMovement> relative, CallbackInfo ci) {
+        minebox3d$saysOnGround = false; // said of where it was
         SyncedRiders.putSomewhere(player);
     }
 }
