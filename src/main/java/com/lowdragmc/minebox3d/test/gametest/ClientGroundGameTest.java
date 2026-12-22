@@ -8,6 +8,7 @@ import com.lowdragmc.minebox3d.physics.BodyDef;
 import com.lowdragmc.minebox3d.physics.BodyType;
 import com.lowdragmc.minebox3d.physics.Geometry;
 import com.lowdragmc.minebox3d.physics.ShapeDef;
+import java.util.ArrayDeque;
 import net.minecraft.core.BlockPos;
 import net.minecraft.gametest.framework.GameTest;
 import net.minecraft.gametest.framework.GameTestHelper;
@@ -20,8 +21,8 @@ import net.minecraft.stats.Stats;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.entity.EquipmentSlot;
+import net.minecraft.world.entity.animal.Pig;
 import net.minecraft.world.entity.animal.horse.Horse;
-import net.minecraft.world.entity.decoration.ArmorStand;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.level.GameType;
@@ -174,7 +175,7 @@ public final class ClientGroundGameTest {
     @PrefixGameTestTemplate(false)
     public static void aPlayerLandingAtSpeedOnABodyIsHeldUpAtOnce(GameTestHelper helper) {
         area(helper);
-        // thin, with fire well below: its own run, falling through, would touch it
+        // thin, with lava below: falling through, the server's run would touch it
         Body body = floor(helper, BodyType.STATIC, 1.5, 5, 1.5, 0.05f);
         helper.setBlock(new BlockPos(1, 1, 1), Blocks.LAVA);
         Client client = new Client(helper, 1.5, 5, 1.5);
@@ -187,6 +188,7 @@ public final class ClientGroundGameTest {
 
         client.player.setItemSlot(EquipmentSlot.CHEST, new ItemStack(Items.ELYTRA));
         client.player.startFallFlying();
+        client.player.setOnGround(false); // or the glide ends before it moves
         client.player.setDeltaMovement(0, -0.5, 0);
         client.tick();
         helper.assertFalse(client.player.isFallFlying(), "a glide ends on a body as on a block");
@@ -223,7 +225,6 @@ public final class ClientGroundGameTest {
         }
         helper.assertTrue(player.onGround(), "its client never left: back on it, with no new word from it");
 
-        // the body lets it through, or is a wall to nobody, or is gone: its client's word alone does not hold it up
         LevelBodies.ignoreEntity(body, player, true);
         client.tick();
         helper.assertFalse(player.onGround(), "on a body that lets it through");
@@ -265,16 +266,21 @@ public final class ClientGroundGameTest {
         client.tick();
         client.tick();
         helper.assertFalse(player.onGround(), "put over the body, its client yet to say: in the air");
+        client.says(true);
+        client.tick();
+        helper.assertFalse(player.onGround(), "said before its client heard of the teleport: of where it was");
         client.arrive();
         client.says(true);
         client.tick();
         helper.assertTrue(player.onGround(), "its client says so of where it is now");
 
-        ArmorStand seat = helper.spawn(EntityType.ARMOR_STAND, new Vec3(1.5, 3, 1.5));
+        Pig seat = helper.spawn(EntityType.PIG, new Vec3(1.5, 3, 1.5));
         player.startRiding(seat, true);
         client.arrive();
         client.tick();
         client.tick();
+        double over3 = player.getY() - helper.absoluteVec(new Vec3(0, 3, 0)).y;
+        helper.assertTrue(over3 < 0.5, "seated within reach of the body, or this proves nothing: " + over3);
         helper.assertFalse(player.onGround(), "seated, it is not on the body");
         player.stopRiding();
         seat.discard();
@@ -320,7 +326,7 @@ public final class ClientGroundGameTest {
         client.says(true);
         Vector3d from = lift.position(new Vector3d());
         Vec3 stood = client.player.position();
-        java.util.ArrayDeque<Vec3> late = new java.util.ArrayDeque<>();
+        ArrayDeque<Vec3> late = new ArrayDeque<>();
         for (int i = 0; i < 3; i++) {
             late.add(stood);
         }
@@ -408,7 +414,7 @@ public final class ClientGroundGameTest {
         client.tick();
         helper.assertTrue(horse.getControllingPassenger() == client.player, "the player steers the horse");
 
-        // down four half steps onto the body: no fall is gathered on the way
+        // down half steps: no fall is gathered on the way
         Body[] steps = new Body[8];
         Vec3 top = helper.absoluteVec(new Vec3(1.5, 9, 1.5));
         horse.setPos(top.x, top.y - 4, top.z);
@@ -425,15 +431,15 @@ public final class ClientGroundGameTest {
         }
         steps[steps.length - 1].destroy();
 
-        // on a lift its client sees late: 0.3 below where each packet has it, all the way down
-        horse.setPos(top);
+        // on a lift that goes up, then down 0.45 ahead of what its client sees
+        horse.setPos(top.add(0, -0.2, 0));
         client.tick();
         Body lift = floor(helper, BodyType.STATIC, 1.5, 9, 1.5, 0.05f);
-        steer(client, horse, top.add(0, -1.0e-3, 0));
-        helper.assertTrue(horse.onGround(), "on the lift");
+        steer(client, horse, top);
+        helper.assertFalse(horse.onGround(), "going up, as Minecraft has it on blocks");
         for (int i = 1; i <= 20; i++) {
             lift.destroy();
-            lift = floor(helper, BodyType.STATIC, 1.5, 9 - 0.2 * i - 0.3, 1.5, 0.05f);
+            lift = floor(helper, BodyType.STATIC, 1.5, 9 - 0.2 * i - 0.45, 1.5, 0.05f);
             steer(client, horse, top.add(0, -0.2 * i, 0));
             helper.assertTrue(horse.onGround() && horse.fallDistance == 0, "on the lift going down, packet " + i);
             client.tick();

@@ -99,10 +99,10 @@ public final class EntityCollisions {
     private static final double STEPPED_OVER = 1.0e-4;
     /** The least upward normal a top is stood and stepped on at, 45.6 degrees: near Unreal's walkable floor (0.71). */
     private static final float WALKABLE = 0.7f;
-    /** How far above or below a player's feet what its client says it stands on may be here: Minecraft's flying kick's. */
-    private static final double PLAYER_FEET = 0.55;
-    /** How far below a vehicle's feet what it stands on may be. */
-    private static final double VEHICLE_FEET = 0.1;
+    /** How far from its feet the body a client-moved entity stands on may be: Minecraft's flying check looks as far. */
+    private static final double FEET = 0.55;
+    /** How far below its feet a falling vehicle lands on a body. */
+    private static final double LANDING = 0.1;
 
     private static final Quaternionfc NO_TURN = new Quaternionf();
     private static final int MAX_DEPTH = 8;
@@ -487,10 +487,9 @@ public final class EntityCollisions {
     }
 
     /**
-     * Whether a body may be what holds up this entity in a move on the server that meets none, a client moving it: a
-     * player in its own run ({@link MoverType#SELF}; the move of its client's packet is told on the ground or not by
-     * the packet), whose client says it is on the ground — or a vehicle in the move of its client's packet
-     * ({@link MoverType#PLAYER}), which says nothing of it.
+     * Whether a body may hold this entity up in a server move that is not swept against bodies: a player's own run
+     * ({@link MoverType#SELF}) if its client says it is on the ground, or a vehicle's packet move
+     * ({@link MoverType#PLAYER}), whose packet does not say.
      */
     private static boolean mayStandAsTold(Entity entity, MoverType type) {
         if (entity instanceof ServerPlayer player) {
@@ -503,21 +502,17 @@ public final class EntityCollisions {
     }
 
     /**
-     * Whether a body is at the feet of what a client moves, on the server. No wider than it stands on
-     * ({@link #canFallInto}), so a wall beside it is none.
-     *
-     * <p>A player's client has said it is on the ground, and only what it stands on is asked for: within
-     * {@link #PLAYER_FEET} of where it is, as a body clients are not sent (each side moving its own) may be some ticks
-     * off its client's. A vehicle's has not: it touches one within {@link #VEHICLE_FEET} of where the move takes it —
-     * or, on the ground already, stays on one going down ahead of its client's.
+     * Whether a body is at the feet of what a client moves: a player where it is, a vehicle where the move ends. Within
+     * {@link #FEET}, as a body clients are not sent may be some ticks off its client's; a vehicle that is falling, whose
+     * packet does not say it landed, only within {@link #LANDING}. Not a wall beside it ({@link #canFallInto}).
      */
     private static boolean isBodyAtFeet(Entity entity, Vec3 move) {
         AABB box = entity.getBoundingBox();
-        double up = PLAYER_FEET, down = PLAYER_FEET;
+        double up = FEET, down = FEET;
         if (!(entity instanceof Player)) {
             box = box.move(move);
             up = 0;
-            down = entity.onGround() ? PLAYER_FEET : VEHICLE_FEET;
+            down = entity.fallDistance == 0 ? FEET : LANDING;
         }
         AABB feet = new AABB(box.minX, box.minY - down, box.minZ, box.maxX, box.minY + up, box.maxZ);
         return anyBodyIn(entity.level(), feet.deflate(2 * SKIN, 0, 2 * SKIN), entity);
@@ -557,12 +552,10 @@ public final class EntityCollisions {
      * {@code Entity.collide} ends with {@code result}, and what the move goes by is returned. Further sideways than the
      * move's own sweep, it stepped up.
      *
-     * <p>What a client moves meets no body here on the server (the class notes), so where its client has it standing on
-     * one it falls through it: in the air to all that asks the server, its speed down growing for as long as it stands
-     * there. A body at its feet ({@link #isBodyAtFeet}) stops it instead, as a block does, from which Minecraft makes
-     * the rest: on the ground, the fall over. A player is where it stands already and goes no way down; a vehicle's
-     * move is the way it came, and ends on the body — in the water over it, if there is any — a hair short of what was
-     * asked, which is how Minecraft tells that something stopped it. Nothing is asked where blocks hold it up.
+     * <p>The server does not sweep what a client moves against bodies (the class notes), so it would fall through the
+     * one it stands on. A body at its feet stops it here, and Minecraft does the rest. A player does not move down; a
+     * vehicle keeps its descent, so water over the body still breaks its fall, less a hair: Minecraft tells a stop by
+     * the result differing from the motion.
      */
     @ApiStatus.Internal
     public static Vec3 collided(Entity entity, Vec3 motion, Vec3 result) {
@@ -830,7 +823,7 @@ public final class EntityCollisions {
         double sweptX = Double.NaN, sweptZ = Double.NaN;
         /** Minecraft took a step-up ({@link #collided}) */
         boolean steppedUp;
-        /** what moves, if it meets no bodies but one may hold it up as its client has it ({@link #mayStandAsTold}) */
+        /** the entity, if a body may hold it up though the move meets none ({@link #mayStandAsTold}) */
         @Nullable
         Entity told;
 
