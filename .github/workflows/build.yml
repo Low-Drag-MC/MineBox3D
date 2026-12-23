@@ -1,26 +1,26 @@
 name: Build
 
-# Every push and pull request builds the native library for each platform, tests it where it runs, and packs one jar
-# that carries all of them. Publishing to Maven is a manual run (Actions → Build → Run workflow → publish, and the
-# version).
+# Every push and pull request builds the native library for each platform, tests it where it runs, and packs a jar for
+# each Minecraft version that carries all of them. Publishing to Maven is a manual run (Actions → Build → Run workflow →
+# publish, and the version).
 
 on:
   push:
-    branches: [main, release-prep]
+    branches: [26.x]
   pull_request:
   workflow_dispatch:
     inputs:
       publish:
-        description: Publish the jar to Maven
+        description: Publish the jars to Maven
         type: boolean
         default: false
       version:
-        description: The version to publish, e.g. 0.4.0 (empty for gradle.properties' mod_version)
+        description: The version to publish without Minecraft's, e.g. 0.7 for 26.1.0.7, 26.2.0.7, ... (empty for each gradle.properties' mod_version)
         type: string
         default: ''
 
 env:
-  JAVA_VERSION: '21'
+  JAVA_VERSION: '25'
 
 jobs:
   natives:
@@ -138,8 +138,10 @@ jobs:
           name: symbols-${{ matrix.platform }}
           path: symbols/
 
-  test:
-    name: JUnit ${{ matrix.platform }}
+  # what the versions share, on every platform the native library runs on; each version runs it again with its own
+  # libraries (the job below)
+  common:
+    name: Common ${{ matrix.platform }}
     needs: natives
     runs-on: ${{ matrix.runner }}
     strategy:
@@ -148,6 +150,9 @@ jobs:
         include:
           - platform: windows-x86_64
             runner: windows-2025
+          - platform: linux-x86_64
+            runner: ubuntu-24.04
+            checks: true
           - platform: linux-aarch64
             runner: ubuntu-24.04-arm
           - platform: macos-aarch64
@@ -165,6 +170,15 @@ jobs:
         with:
           name: natives-${{ matrix.platform }}
           path: natives/
+
+      # the bridge's C is checked with clang-format 19 only, the version its style file is written for
+      - name: clang-format 19
+        if: matrix.checks
+        run: sudo apt-get update && sudo apt-get install -y clang-format-19
+      - name: Format check, of every version
+        if: matrix.checks
+        run: ./gradlew spotlessCheck -Pminebox3d.clangFormat=/usr/bin/clang-format-19 --stacktrace
+
       - name: JUnit
         shell: bash
         run: ./gradlew test "-Pminebox3d.natives=$PWD/natives" --stacktrace
@@ -175,9 +189,16 @@ jobs:
           path: build/reports/tests/
 
   build:
-    name: Jar, checks and GameTests
+    name: Minecraft ${{ matrix.minecraft }}
     needs: natives
     runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        minecraft: ['26.1', '26.2', '26.3', '26.4']
+    defaults:
+      run:
+        working-directory: ${{ matrix.minecraft }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
@@ -194,17 +215,11 @@ jobs:
       - name: Every platform is there
         run: |
           for platform in windows-x86_64 linux-x86_64 linux-aarch64 macos-aarch64 macos-x86_64; do
-            ls natives/$platform/* || { echo "::error::no native library for $platform"; exit 1; }
+            ls ../natives/$platform/* || { echo "::error::no native library for $platform"; exit 1; }
           done
 
-      # the bridge's C is checked with clang-format 19 only, the version its style file is written for
-      - name: clang-format 19
-        run: sudo apt-get update && sudo apt-get install -y clang-format-19
-
-      - name: Build, format check, JUnit
-        run: >
-          ./gradlew build "-Pminebox3d.natives=$PWD/natives"
-          -Pminebox3d.clangFormat=/usr/bin/clang-format-19 --stacktrace
+      - name: Build, JUnit
+        run: ./gradlew build "-Pminebox3d.natives=$GITHUB_WORKSPACE/natives" --stacktrace
 
       - name: The jar carries every platform and the notices
         run: |
@@ -215,23 +230,23 @@ jobs:
           grep -q THIRD_PARTY_NOTICES_minebox3d.md jar-contents.txt
 
       - name: GameTests
-        run: ./gradlew runGameTestServer "-Pminebox3d.natives=$PWD/natives" --stacktrace
+        run: ./gradlew runGameTestServer "-Pminebox3d.natives=$GITHUB_WORKSPACE/natives" --stacktrace
 
       - uses: actions/upload-artifact@v4
         with:
-          name: jar
-          path: build/libs/
+          name: jar-${{ matrix.minecraft }}
+          path: ${{ matrix.minecraft }}/build/libs/
       - uses: actions/upload-artifact@v4
         if: failure()
         with:
-          name: build-reports
+          name: build-reports-${{ matrix.minecraft }}
           path: |
-            build/reports/
-            runs/gameTestServer/logs/
+            ${{ matrix.minecraft }}/build/reports/
+            ${{ matrix.minecraft }}/runs/gameTestServer/logs/
 
   publish:
     name: Publish to Maven
-    needs: [test, build]
+    needs: [common, build]
     if: github.event_name == 'workflow_dispatch' && inputs.publish
     runs-on: ubuntu-24.04
     steps:
@@ -252,14 +267,17 @@ jobs:
           MAVEN_USER: ${{ secrets.MAVEN_USER }}
           MAVEN_PASS: ${{ secrets.MAVEN_PASS }}
         run: |
-          if [ -z "$VERSION" ]; then
-            VERSION=$(grep -E '^mod_version=' gradle.properties | cut -d= -f2)
-          fi
-          if ! [[ "$VERSION" =~ ^[0-9A-Za-z.+-]+$ ]]; then
+          if ! [[ "$VERSION" =~ ^[0-9A-Za-z.+-]*$ ]]; then
             echo "::error::not a version: '$VERSION'"; exit 1
           fi
           if [ -z "$MAVEN_USER" ] || [ -z "$MAVEN_PASS" ]; then
             echo "::error::the MAVEN_USER and MAVEN_PASS secrets are not set"; exit 1
           fi
-          ./gradlew publish "-Pminebox3d.natives=$PWD/natives" "-Pmod_version=$VERSION" -x test --stacktrace
-          echo "Published com.lowdragmc.minebox3d:minebox3d-1.21.1:$VERSION" >> "$GITHUB_STEP_SUMMARY"
+          for minecraft in 26.*/; do
+            minecraft=${minecraft%/}
+            version=${VERSION:+$minecraft.$VERSION}
+            version=${version:-$(grep -E '^mod_version=' $minecraft/gradle.properties | cut -d= -f2)}
+            (cd $minecraft && ./gradlew publish "-Pminebox3d.natives=$GITHUB_WORKSPACE/natives" \
+              "-Pmod_version=$version" -x test --stacktrace)
+            echo "Published com.lowdragmc.minebox3d:minebox3d-$minecraft:$version" >> "$GITHUB_STEP_SUMMARY"
+          done

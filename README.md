@@ -6,9 +6,9 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/Low-Drag-MC/MineBox3D/actions/workflows/build.yml"><img src="https://github.com/Low-Drag-MC/MineBox3D/actions/workflows/build.yml/badge.svg" alt="Build"></a>
-  <img src="https://img.shields.io/badge/Minecraft-1.21.1-62b47a" alt="Minecraft 1.21.1">
-  <img src="https://img.shields.io/badge/NeoForge-21.1-e68c37" alt="NeoForge 21.1">
+  <a href="https://github.com/Low-Drag-MC/MineBox3D/actions/workflows/build.yml?query=branch%3A26.x"><img src="https://github.com/Low-Drag-MC/MineBox3D/actions/workflows/build.yml/badge.svg?branch=26.x" alt="Build"></a>
+  <img src="https://img.shields.io/badge/Minecraft-26.1%20%7C%2026.2%20%7C%2026.3%20%7C%2026.4-62b47a" alt="Minecraft 26.1, 26.2, 26.3 and 26.4">
+  <img src="https://img.shields.io/badge/NeoForge-26.x-e68c37" alt="NeoForge 26.x">
   <img src="https://img.shields.io/badge/license-MIT-blue" alt="MIT License">
   <a href="https://low-drag-mc.github.io/LowDragMC-Doc/en/minebox3d/"><img src="https://img.shields.io/badge/docs-wiki-7a5cd6" alt="Wiki"></a>
   <a href="#built-with-claude"><img src="https://img.shields.io/badge/built%20with-Claude-d97757" alt="Built with Claude"></a>
@@ -19,6 +19,8 @@
 </p>
 
 MineBox3D is a library mod for NeoForge. Other mods use it to make bodies that fall, roll, stack, hinge and collide with the world the player sees. It adds no blocks or items of its own, and how a body looks is up to the mod that makes it.
+
+This branch is for Minecraft 26.1 to 26.4, each in a folder of its own. Minecraft 1.21.1 is on [`main`](https://github.com/Low-Drag-MC/MineBox3D/tree/main), where new features are made first.
 
 ## Features
 
@@ -75,7 +77,7 @@ repositories {
 }
 
 dependencies {
-    implementation "com.lowdragmc.minebox3d:minebox3d-1.21.1:0.4.0"
+    implementation "com.lowdragmc.minebox3d:minebox3d-26.1:26.1.0.6" // or minebox3d-26.2:26.2.0.6, ...
 }
 ```
 
@@ -92,17 +94,27 @@ The [wiki](https://low-drag-mc.github.io/LowDragMC-Doc/en/minebox3d/) covers get
 
 ## Build from source
 
-You need JDK 21, CMake 3.22 or later, and a C compiler: Visual Studio 2022 on Windows, GCC or Clang elsewhere.
+You need JDK 25, CMake 3.22 or later, and a C compiler: Visual Studio 2022 on Windows, GCC or Clang elsewhere.
 
 ```text
-git clone --recurse-submodules https://github.com/Low-Drag-MC/MineBox3D.git
+git clone --recurse-submodules -b 26.x https://github.com/Low-Drag-MC/MineBox3D.git
 cd MineBox3D
-./gradlew build             # native library, jar, format check, JUnit
-./gradlew runGameTestServer # GameTests in a real server
 ./gradlew mb3Setup          # once: the pre-commit format check
+./gradlew build             # what the versions share: native library, JUnit, format check of the whole branch
+cd 26.1                     # a version's folder is a Gradle build of its own
+./gradlew build             # native library, jar, JUnit
+./gradlew runGameTestServer # GameTests in a real server
 ```
 
-`native/box3d` is MineBox3D's fork of Box3D (`Low-Drag-MC/box3d`, branch `minebox3d`), which adds the voxel terrain shape. What it changes and why is in [docs/design/02-box3d-fork.md](docs/design/02-box3d-fork.md). CI builds the native library for every platform and publishes the jar from [.github/workflows/build.yml](.github/workflows/build.yml).
+| Folder | |
+|---|---|
+| `26.1/` `26.2/` `26.3/` `26.4/` | the mod for that Minecraft version, and its tests |
+| `common/` | the Java binding of Box3D, which knows nothing of Minecraft, compiled into each version's jar |
+| `native/` | Box3D and the JNI bridge |
+
+What each version does its own way, and how to bring a feature over from `main`, is in [docs/design/06-minecraft-26.md](docs/design/06-minecraft-26.md).
+
+`native/box3d` is MineBox3D's fork of Box3D (`Low-Drag-MC/box3d`, branch `minebox3d`), which adds the voxel terrain shape. What it changes and why is in [docs/design/02-box3d-fork.md](docs/design/02-box3d-fork.md). CI builds the native library for every platform and publishes the jars from [.github/workflows/build.yml](.github/workflows/build.yml).
 
 ## Built with Claude
 
