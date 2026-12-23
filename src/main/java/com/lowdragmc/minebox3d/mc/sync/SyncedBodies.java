@@ -605,6 +605,11 @@ public final class SyncedBodies {
                 RiderPayload.CODEC,
                 (payload, context) -> context.enqueueWork(
                         () -> SyncedRiders.receive(payload, context.player().level())));
+        registrar.playToClient(
+                PushedPayload.TYPE,
+                PushedPayload.CODEC,
+                (payload, context) ->
+                        context.enqueueWork(() -> payload.apply(context.player().level())));
         registrar.playToServer(
                 StandingPayload.TYPE,
                 StandingPayload.CODEC,

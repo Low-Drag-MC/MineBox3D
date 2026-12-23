@@ -36,6 +36,12 @@ public final class EntityAuthorityGameTest {
 
     private EntityAuthorityGameTest() {}
 
+    /** A mod's say that the server moves the entity, whoever steers it. */
+    static <T extends Entity> T movedByTheServer(T entity) {
+        entity.addTag(SERVER_MOVES);
+        return entity;
+    }
+
     /** A mod's say that the entity's moves push no body ({@link EntityAuthority#pushesBodies}): Unreal's Mover. */
     static <T extends Entity> T pushingNothing(T entity) {
         entity.addTag(PUSHES_NOTHING);
@@ -57,7 +63,7 @@ public final class EntityAuthorityGameTest {
         helper.assertTrue(EntityCollisions.isClientMoved(player), "and the server takes its word");
         helper.assertFalse(EntityAuthority.clientMoves(pig), "a mob is the server's");
 
-        player.addTag(SERVER_MOVES);
+        movedByTheServer(player);
         helper.assertFalse(EntityAuthority.clientMoves(player), "a mod's say over it");
         helper.assertFalse(EntityCollisions.isClientMoved(player), "and the server moves it among the bodies");
         player.removeTag(SERVER_MOVES);

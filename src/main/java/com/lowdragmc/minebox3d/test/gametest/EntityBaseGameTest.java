@@ -10,13 +10,20 @@ import com.lowdragmc.minebox3d.physics.Geometry;
 import com.lowdragmc.minebox3d.physics.MeshData;
 import com.lowdragmc.minebox3d.physics.RevoluteJointDef;
 import com.lowdragmc.minebox3d.physics.ShapeDef;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 import net.minecraft.core.BlockPos;
 import net.minecraft.gametest.framework.GameTest;
 import net.minecraft.gametest.framework.GameTestHelper;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.entity.decoration.ArmorStand;
+import net.minecraft.world.level.gameevent.GameEvent;
 import net.minecraft.world.phys.Vec3;
+import net.neoforged.neoforge.common.NeoForge;
+import net.neoforged.neoforge.event.VanillaGameEvent;
 import net.neoforged.neoforge.gametest.GameTestHolder;
 import net.neoforged.neoforge.gametest.PrefixGameTestTemplate;
 import org.joml.Quaternionf;
@@ -34,6 +41,20 @@ import org.joml.Vector3f;
  */
 @GameTestHolder(MineBox3D.MOD_ID)
 public final class EntityBaseGameTest {
+
+    /** how far each landing of a test's entity was a fall of */
+    private static final Map<Entity, List<Double>> LANDINGS = new ConcurrentHashMap<>();
+
+    static {
+        // lives for the whole test server; only entities a test puts in are kept
+        NeoForge.EVENT_BUS.addListener((VanillaGameEvent event) -> {
+            Entity cause = event.getCause();
+            List<Double> falls = cause == null ? null : LANDINGS.get(cause);
+            if (falls != null && event.getVanillaEvent().is(GameEvent.HIT_GROUND.key())) {
+                falls.add((double) cause.fallDistance);
+            }
+        });
+    }
 
     private static LevelPhysics physics(GameTestHelper helper) {
         LevelPhysics physics = LevelPhysics.of(helper.getLevel());
@@ -164,6 +185,53 @@ public final class EntityBaseGameTest {
                     lift.destroy();
                     stand.discard();
                     done(helper, 4, 4);
+                });
+    }
+
+    private static double highest(List<Double> falls) {
+        return falls.stream().mapToDouble(fall -> fall).max().orElse(0);
+    }
+
+    /** Down with a lift is no fall: a jump off one going down is as high as off a floor. */
+    @GameTest(template = "empty", batch = "minebox3d_base_lift_down", timeoutTicks = 1200)
+    @PrefixGameTestTemplate(false)
+    public static void downWithALiftIsNoFall(GameTestHelper helper) {
+        TestArea.clear(helper, -1, 0, -1, 8, 12, 4);
+        TestArea.forceChunks(helper, -1, -1, 8, 4, true);
+        Body floor = platform(helper, 1.5, 9.75, 1.5, 1, 0.25f, 1),
+                lift = platform(helper, 5.5, 9.75, 1.5, 1, 0.25f, 1);
+        ArmorStand still = stand(helper, 1.5, 10.5, 1.5), down = stand(helper, 5.5, 10.5, 1.5);
+        List<Double> stillFalls = new ArrayList<>(), downFalls = new ArrayList<>();
+        helper.startSequence()
+                .thenWaitUntil(() -> helper.assertTrue(
+                        standsOn(helper, still, floor) && standsOn(helper, down, lift), "the stands stand"))
+                .thenExecute(() -> {
+                    LANDINGS.put(still, stillFalls);
+                    LANDINGS.put(down, downFalls);
+                    lift.setLinearVelocity(0, -4, 0);
+                })
+                .thenExecuteAfter(10, () -> {
+                    helper.assertTrue(relative(helper, down).y < 8.5, "it went down: " + relative(helper, down));
+                    // it settles onto it by a few millimetres a tick, as it does onto any body
+                    helper.assertTrue(
+                            down.onGround() && down.fallDistance == 0 && highest(downFalls) < 0.01,
+                            "standing on it all along: a fall of " + down.fallDistance + ", landed " + downFalls);
+                    stillFalls.clear();
+                    downFalls.clear();
+                    still.setDeltaMovement(0, 0.42, 0);
+                    down.setDeltaMovement(0, 0.42, 0);
+                })
+                .thenExecuteAfter(20, () -> {
+                    helper.assertTrue(highest(stillFalls) > 1, "the jump on the floor came down: " + stillFalls);
+                    helper.assertTrue(
+                            Math.abs(highest(downFalls) - highest(stillFalls)) < 0.1,
+                            "and on the lift, from as high: " + downFalls + ", " + stillFalls + " on the floor");
+                    LANDINGS.keySet().removeAll(List.of(still, down));
+                    floor.destroy();
+                    lift.destroy();
+                    still.discard();
+                    down.discard();
+                    done(helper, 8, 4);
                 });
     }
 
