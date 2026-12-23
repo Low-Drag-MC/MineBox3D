@@ -207,6 +207,29 @@ public final class EntityBlockedGameTest {
                 });
     }
 
+    /** A crate in the way of a stand but going faster takes none of its speed. */
+    @GameTest(batch = "minebox3d_blocked_chase", timeoutTicks = 1200)
+    public static void aStandBehindAFasterCrateKeepsItsSpeed(GameTestHelper helper) {
+        area(helper, 10, 4);
+        Body crate = box(helper, BodyType.DYNAMIC, 4, 0.3, 1.5, 0.3f, 0.3f, 0.3f, new ShapeDef().density(23));
+        ArmorStand stand = stand(helper, 3.2, 0, 1.5);
+        helper.startSequence()
+                .thenWaitUntil(() -> helper.assertTrue(ticking(helper, stand), "the stand ticks"))
+                .thenExecute(() -> {
+                    stand.setDeltaMovement(0.3, 0, 0); // up to the crate, a quarter of a block off, before it goes
+                    crate.setLinearVelocity(10, 0, 0);
+                })
+                .thenExecuteAfter(1, () -> {
+                    double x = relative(helper, stand).x, speed = stand.getDeltaMovement().x;
+                    helper.assertTrue(x < 3.46, "it reached the crate: " + x);
+                    helper.assertTrue(speed > 0.1, "and goes on: " + speed);
+                    helper.assertFalse(stand.horizontalCollision, "as if nothing was in the way");
+                    crate.destroy();
+                    stand.discard();
+                    done(helper, 10, 4);
+                });
+    }
+
     /**
      * The same light crate in the way of a stand whose moves a mod says push no body
      * ({@code EntityAuthority.pushesBodies}, Unreal's Mover): stopped at its face as at a wall, and the crate stays —

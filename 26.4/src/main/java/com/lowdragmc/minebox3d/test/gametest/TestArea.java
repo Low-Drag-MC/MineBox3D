@@ -9,7 +9,7 @@ import net.minecraft.world.entity.Entity;
 import net.minecraft.world.level.block.Blocks;
 
 /**
- * ⚠️ A GameTest structure is walled in barriers (StructureUtils.encaseStructure: the walls always, the
+ * ⚠️ A GameTest structure is walled in barriers (TestInstanceBlockEntity.encaseStructure: the walls always, the
  * ceiling unless skyAccess), one block outside its bounds. Barriers have collision, so terrain streaming
  * picks them up like any block: a test that builds beyond the 1×1×1 "empty" structure clears its area
  * first. Each test that clears runs in a batch of its own, so the walls it removes guard nothing else.

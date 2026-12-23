@@ -29,8 +29,7 @@ public abstract class LevelChunkMixin {
             BlockPos pos, BlockState state, int flags, CallbackInfoReturnable<BlockState> cir) {
         BlockState previous = cir.getReturnValue();
         BlockState current = ((LevelChunk) (Object) this).getBlockState(pos);
-        // null is "nothing changed" (the state was already there), or "the old block's onRemove changed it again",
-        // which is a change whose previous state is unknown
+        // null: the state was already there — or the block has changed it again meanwhile, a change from who knows what
         if (previous == null && current == state) {
             return;
         }

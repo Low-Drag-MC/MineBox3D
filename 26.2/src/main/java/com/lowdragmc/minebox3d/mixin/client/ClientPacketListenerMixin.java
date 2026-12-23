@@ -10,6 +10,7 @@ import java.util.Optional;
 import net.minecraft.client.multiplayer.ClientPacketListener;
 import net.minecraft.network.protocol.game.ClientboundPlayerPositionPacket;
 import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.PositionMoveRotation;
 import net.minecraft.world.phys.Vec3;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.injection.At;
@@ -45,8 +46,9 @@ public abstract class ClientPacketListenerMixin {
                     @At(
                             value = "INVOKE",
                             target = "Lnet/minecraft/world/entity/Entity;setPos(Lnet/minecraft/world/phys/Vec3;)V"))
-    private static void minebox3d$missedTeleport(Entity entity, Vec3 at, Operation<Void> original) {
-        SyncedRiders.keepsPlaced(entity, Optional.of(at), Optional.empty(), Optional.empty());
+    private static void minebox3d$missedTeleport(
+            Entity entity, Vec3 at, Operation<Void> original, @Local(ordinal = 2) PositionMoveRotation to) {
+        SyncedRiders.keepsPlaced(entity, Optional.of(at), Optional.of(to.yRot()), Optional.of(to.xRot()));
         original.call(entity, at);
     }
 

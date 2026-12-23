@@ -12,16 +12,20 @@ import com.lowdragmc.minebox3d.physics.ShapeDef;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import net.minecraft.core.BlockPos;
 import net.minecraft.gametest.framework.GameTestHelper;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.EntityTypes;
 import net.minecraft.world.entity.decoration.ArmorStand;
+import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.TripWireBlock;
 import net.minecraft.world.level.gameevent.GameEvent;
 import net.minecraft.world.phys.Vec3;
 import net.neoforged.neoforge.common.NeoForge;
 import net.neoforged.neoforge.event.VanillaGameEvent;
+import net.neoforged.neoforge.event.tick.EntityTickEvent;
 import org.joml.Quaternionf;
 import org.joml.Vector3d;
 import org.joml.Vector3f;
@@ -40,8 +44,16 @@ public final class EntityBaseGameTest {
     /** how far each landing of a test's entity was a fall of */
     private static final Map<Entity, List<Double>> LANDINGS = new ConcurrentHashMap<>();
 
+    /** a test's entities that do not tick */
+    private static final Set<Entity> UNTICKED = ConcurrentHashMap.newKeySet();
+
     static {
         // lives for the whole test server; only entities a test puts in are kept
+        NeoForge.EVENT_BUS.addListener((EntityTickEvent.Pre event) -> {
+            if (UNTICKED.contains(event.getEntity())) {
+                event.setCanceled(true);
+            }
+        });
         NeoForge.EVENT_BUS.addListener((VanillaGameEvent event) -> {
             Entity cause = event.getCause();
             List<Double> falls = cause == null ? null : LANDINGS.get(cause);
@@ -203,9 +215,8 @@ public final class EntityBaseGameTest {
                 })
                 .thenExecuteAfter(10, () -> {
                     helper.assertTrue(relative(helper, down).y < 8.5, "it went down: " + relative(helper, down));
-                    // it settles onto it by a few millimetres a tick, as it does onto any body
                     helper.assertTrue(
-                            down.onGround() && down.fallDistance == 0 && highest(downFalls) < 0.01,
+                            down.onGround() && down.fallDistance == 0 && downFalls.isEmpty(),
                             "standing on it all along: a fall of " + down.fallDistance + ", landed " + downFalls);
                     stillFalls.clear();
                     downFalls.clear();
@@ -223,6 +234,36 @@ public final class EntityBaseGameTest {
                     still.discard();
                     down.discard();
                     done(helper, 8, 4);
+                });
+    }
+
+    /** Nor for one that goes a hundred ticks without its own (Minecraft puts together what it keeps of its way then). */
+    @GameTest(batch = "minebox3d_base_lift_unticked", timeoutTicks = 1200)
+    public static void downWithALiftWithoutTickingIsNoFall(GameTestHelper helper) {
+        TestArea.clear(helper, -1, 0, -1, 4, 12, 4);
+        TestArea.forceChunks(helper, -1, -1, 4, 4, true);
+        Body lift = platform(helper, 1.5, 9.75, 1.5, 1, 0.25f, 1);
+        ArmorStand stand = stand(helper, 1.5, 10.5, 1.5);
+        List<Double> falls = new ArrayList<>();
+        helper.startSequence()
+                .thenWaitUntil(() -> helper.assertTrue(standsOn(helper, stand, lift), "the stand stands on the lift"))
+                .thenExecute(() -> {
+                    LANDINGS.put(stand, falls);
+                    UNTICKED.add(stand);
+                    lift.setLinearVelocity(0, -1, 0);
+                })
+                .thenExecuteAfter(130, () -> UNTICKED.remove(stand))
+                .thenExecuteAfter(5, () -> {
+                    helper.assertTrue(
+                            standsOn(helper, stand, lift) && relative(helper, stand).y < 4,
+                            "down on the lift: " + relative(helper, stand));
+                    helper.assertTrue(
+                            stand.fallDistance == 0 && falls.isEmpty(),
+                            "no fall: " + stand.fallDistance + ", landed " + falls);
+                    LANDINGS.remove(stand);
+                    lift.destroy();
+                    stand.discard();
+                    done(helper, 4, 4);
                 });
     }
 
@@ -400,6 +441,60 @@ public final class EntityBaseGameTest {
                     deck.destroy();
                     stand.discard();
                     done(helper, 16, 8);
+                });
+    }
+
+    /** Teleported, it went no way there: no fall, and nothing between. */
+    @GameTest(batch = "minebox3d_base_teleport_down", timeoutTicks = 1200)
+    public static void aStandTeleportedDownOffAMovingDeckGoesNoWayThere(GameTestHelper helper) {
+        area(helper, 16, 8);
+        Body deck = platform(helper, 4, 4.75, 1.5, 3, 0.25f, 1);
+        ArmorStand stand = stand(helper, 3, 5.5, 1.5);
+        BlockPos[] between = new BlockPos[1];
+        List<Double> falls = new ArrayList<>();
+        helper.startSequence()
+                .thenWaitUntil(() -> helper.assertTrue(standsOn(helper, stand, deck), "the stand stands on the deck"))
+                .thenExecute(() -> deck.setLinearVelocity(3, 0, 0))
+                .thenExecuteAfter(5, () -> {
+                    Vec3 put = new Vec3(12.5, 0, 6.5), at = helper.absoluteVec(put);
+                    between[0] = BlockPos.containing(
+                            relative(helper, stand).lerp(put, 0.4).add(0, 1, 0));
+                    helper.setBlock(between[0], Blocks.TRIPWIRE);
+                    LANDINGS.put(stand, falls);
+                    stand.teleportTo(at.x, at.y, at.z);
+                })
+                .thenExecuteAfter(4, () -> {
+                    helper.assertTrue(stand.onGround() && relative(helper, stand).y < 0.01, "on the floor");
+                    helper.assertTrue(
+                            stand.fallDistance == 0 && falls.isEmpty(),
+                            "no fall: " + stand.fallDistance + ", landed " + falls);
+                    helper.assertBlockProperty(between[0], TripWireBlock.POWERED, false);
+                    LANDINGS.remove(stand);
+                    deck.destroy();
+                    stand.discard();
+                    done(helper, 16, 8);
+                });
+    }
+
+    /** Three blocks a tick: past the wire from one tick to the next, but not unnoticed. */
+    @GameTest(batch = "minebox3d_base_wire", timeoutTicks = 1200)
+    public static void aStandADeckTakesThroughAWireTripsIt(GameTestHelper helper) {
+        area(helper, 16, 4);
+        Body deck = platform(helper, 4, 1.25, 1.5, 3, 0.25f, 1);
+        ArmorStand stand = stand(helper, 2, 2, 1.5);
+        BlockPos wire = new BlockPos(6, 2, 1);
+        helper.setBlock(wire, Blocks.TRIPWIRE);
+        helper.startSequence()
+                .thenWaitUntil(() -> helper.assertTrue(standsOn(helper, stand, deck), "the stand stands on the deck"))
+                .thenExecute(() -> deck.setLinearVelocity(60, 0, 0))
+                .thenExecuteAfter(3, () -> {
+                    helper.assertTrue(
+                            standsOn(helper, stand, deck) && relative(helper, stand).x > 7.5,
+                            "gone past the wire on the deck: " + relative(helper, stand));
+                    helper.assertBlockProperty(wire, TripWireBlock.POWERED, true);
+                    deck.destroy();
+                    stand.discard();
+                    done(helper, 16, 4);
                 });
     }
 

@@ -39,7 +39,7 @@ public final class TerrainMaterials {
     public static void fill(Level level, BlockPos pos, BlockState state, SurfaceMaterial out) {
         out.set(new SurfaceMaterial());
         out.friction = friction(state.getFriction(level, pos, null));
-        // a slime block or a bed throws bodies back up as it does a boat or an item
+
         out.restitution = BOUNCE * bounce(state.getBlock());
         Provider provider = PROVIDERS.get(state.getBlock());
         if (provider != null) {
@@ -47,7 +47,7 @@ public final class TerrainMaterials {
         }
     }
 
-    /** The block's own: NeoForge's {@code getBounceRestitution(level, pos, entity)} is asked for an entity. */
+    /** Not NeoForge's {@code getBounceRestitution(level, pos, entity)}: a block may count on there being an entity. */
     @SuppressWarnings("deprecation")
     private static float bounce(Block block) {
         return block.getBounceRestitution();

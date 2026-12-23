@@ -3,25 +3,39 @@ package com.lowdragmc.minebox3d.test.gametest;
 import com.lowdragmc.minebox3d.mc.LevelPhysics;
 import com.lowdragmc.minebox3d.mc.entity.EntityPushedByBodyEvent;
 import com.lowdragmc.minebox3d.mc.entity.EntityShapes;
+import com.lowdragmc.minebox3d.mc.sync.PushedPayload;
 import com.lowdragmc.minebox3d.physics.Body;
 import com.lowdragmc.minebox3d.physics.BodyDef;
 import com.lowdragmc.minebox3d.physics.BodyType;
 import com.lowdragmc.minebox3d.physics.Geometry;
 import com.lowdragmc.minebox3d.physics.ShapeDef;
 import com.lowdragmc.minebox3d.physics.WorldDef;
+import com.mojang.authlib.GameProfile;
+import io.netty.channel.embedded.EmbeddedChannel;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.gametest.framework.GameTestHelper;
+import net.minecraft.network.protocol.common.ClientboundCustomPayloadPacket;
+import net.minecraft.network.protocol.game.ClientboundSetEntityMotionPacket;
+import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.EntityTypes;
 import net.minecraft.world.entity.decoration.ArmorStand;
 import net.minecraft.world.entity.decoration.ItemFrame;
+import net.minecraft.world.level.GameType;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.phys.Vec3;
 import net.neoforged.neoforge.common.NeoForge;
+import net.neoforged.neoforge.common.util.FakePlayer;
+import net.neoforged.neoforge.network.registration.NetworkRegistry;
 import org.jetbrains.annotations.Nullable;
 import org.joml.Vector3d;
 import org.joml.Vector3f;
@@ -40,6 +54,7 @@ public final class EntityPushGameTest {
 
     private static final String CANCEL = "minebox3d_test_push_cancelled";
     private static final String IMMOVABLE = "minebox3d_test_immovable";
+    private static final String HURT = "minebox3d_test_hurt_by_push";
     /** the last event of each of the tests' entities, and the first */
     private static final Map<Entity, EntityPushedByBodyEvent> EVENTS = new ConcurrentHashMap<>();
 
@@ -52,6 +67,11 @@ public final class EntityPushGameTest {
             FIRST.putIfAbsent(event.getEntity(), event);
             if (event.getEntity().entityTags().contains(CANCEL)) {
                 event.setCanceled(true);
+            }
+            if (event.getEntity() instanceof ServerPlayer player
+                    && player.entityTags().contains(HURT)) {
+                player.knockback(0.4, 0, 1, player.damageSources().generic(), 1);
+                player.syncVelocity = true;
             }
         });
         EntityShapes.register(new EntityShapes.Provider() {
@@ -85,6 +105,14 @@ public final class EntityPushGameTest {
     private static void done(GameTestHelper helper, int x1, int z1) {
         TestArea.forceChunks(helper, -1, -1, x1, z1, false);
         helper.succeed();
+    }
+
+    private static void ice(GameTestHelper helper, int x1, int z1) {
+        for (int x = -1; x <= x1; x++) {
+            for (int z = -1; z <= z1; z++) {
+                helper.setBlock(x, -1, z, Blocks.BLUE_ICE);
+            }
+        }
     }
 
     /** A frictionless box sliding along +x at {@code speed} on the ground. */
@@ -195,6 +223,304 @@ public final class EntityPushGameTest {
                 });
     }
 
+    /**
+     * What a client moves is pushed there, by the push itself: a player, and a boat one steers, which the server leaves
+     * be. A client without MineBox3D is told the server's motion of its player, undamped; a boat a mod moves on the
+     * server is pushed on the server. A player hurt by it is told of the knockback first.
+     */
+    @GameTest(batch = "minebox3d_push_client", timeoutTicks = 1200)
+    public static void whatAClientMovesIsPushedByItsClient(GameTestHelper helper) {
+        area(helper, 14, 15);
+        ServerPlayer walks = join(helper, 1.5, true), plain = join(helper, 4.5, false);
+        ServerPlayer steers = join(helper, 7.5, true), sits = join(helper, 10.5, true);
+        ServerPlayer hurt = join(helper, 13.5, true);
+        hurt.addTag(HURT);
+        List<ServerPlayer> players = List.of(walks, plain, steers, sits, hurt);
+        Entity boat = steered(helper, steers), moved = EntityAuthorityGameTest.movedByTheServer(steered(helper, sits));
+        List<Body> boxes = new ArrayList<>();
+        double[] fastest = new double[2];
+        helper.onEachTick(() -> {
+            // between the physics and the entities' own tick, which stops a boat a player steers
+            fastest[0] = Math.max(fastest[0], boat.getDeltaMovement().x);
+            fastest[1] = Math.max(fastest[1], moved.getDeltaMovement().x);
+        });
+        helper.startSequence()
+                .thenWaitUntil(() -> helper.assertTrue(ticking(helper, walks, plain, boat, moved, hurt), "they tick"))
+                .thenExecute(() -> {
+                    players.forEach(EntityPushGameTest::sent);
+                    for (int i = 0; i < players.size(); i++) {
+                        boxes.add(slider(helper, 1.5, 1.5 + 3 * i, 4000, 6));
+                    }
+                })
+                .thenExecuteAfter(20, () -> {
+                    toldThePush(helper, walks, walks);
+                    toldThePush(helper, steers, boat);
+                    helper.assertTrue(fastest[0] == 0, "the server leaves the boat be: " + fastest[0]);
+
+                    Vec3 push = pushOf(helper, plain);
+                    List<Vec3> motions = new ArrayList<>();
+                    for (Object packet : sent(plain)) {
+                        if (packet instanceof ClientboundSetEntityMotionPacket motion && motion.id() == plain.getId()) {
+                            motions.add(motion.movement());
+                        }
+                    }
+                    helper.assertTrue(
+                            !motions.isEmpty() && Math.abs(motions.getFirst().x - push.x) < 1.0e-3,
+                            "a client without the mod is told the whole of it: " + motions + " of " + push);
+
+                    push = pushOf(helper, moved);
+                    helper.assertTrue(
+                            pushesIn(sent(sits), moved).isEmpty(), "one the server moves is not its client's");
+                    helper.assertTrue(fastest[1] > 0.9 * push.x, "but pushed here: " + fastest[1] + " of " + push);
+
+                    List<Object> sent = sent(hurt);
+                    int pushed = -1, knocked = -1;
+                    for (int i = 0; i < sent.size(); i++) {
+                        if (!pushesIn(List.of(sent.get(i)), hurt).isEmpty()) {
+                            pushed = i;
+                        } else if (sent.get(i) instanceof ClientboundSetEntityMotionPacket motion
+                                && motion.id() == hurt.getId()) {
+                            knocked = i;
+                        }
+                    }
+                    helper.assertTrue(
+                            knocked >= 0 && knocked < pushed,
+                            "the knockback, then the push: " + knocked + ", " + pushed);
+
+                    boxes.forEach(Body::destroy);
+                    for (Entity entity : List.of(boat, moved)) {
+                        entity.discard();
+                    }
+                    players.forEach(MockPlayers::leave);
+                    done(helper, 14, 15);
+                });
+    }
+
+    /** Its client gone before it showed the push, the boat is the server's to push: no part of the old push is left. */
+    @GameTest(batch = "minebox3d_push_left", timeoutTicks = 1200)
+    public static void aBoatLeftMidPushIsPushedAnew(GameTestHelper helper) {
+        area(helper, 14, 4);
+        ice(helper, 14, 4);
+        ServerPlayer player = join(helper, 1.5, true);
+        Entity boat = steered(helper, player);
+        Body[] ram = new Body[1];
+        helper.startSequence()
+                .thenWaitUntil(() -> helper.assertTrue(ticking(helper, boat), "the boat ticks"))
+                .thenExecute(() -> ram[0] = slider(helper, 1.5, 1.5, 4000, 6))
+                .thenWaitUntil(() -> helper.assertTrue(EVENTS.containsKey(boat), "the boat is run into"))
+                .thenExecute(() -> {
+                    player.stopRiding();
+                    MockPlayers.leave(player);
+                    ram[0].destroy();
+                    EVENTS.remove(boat);
+                    ram[0] = slider(helper, 1.5, 1.5, 4000, 3);
+                })
+                .thenExecuteAfter(25, () -> {
+                    EntityPushedByBodyEvent push = EVENTS.get(boat);
+                    helper.assertTrue(
+                            push != null && FIRST.get(boat).getVelocityChange().x > 4, "a slower one pushes it too");
+                    helper.assertTrue(
+                            ram[0].linearVelocity(new Vector3f()).x > 1,
+                            "and does not stop: " + relativeX(helper, ram[0]));
+                    ram[0].destroy();
+                    boat.discard();
+                    done(helper, 14, 4);
+                });
+    }
+
+    /** A mod's fake player in the level is pushed, and has no client to tell. */
+    @GameTest(batch = "minebox3d_push_fake", timeoutTicks = 1200)
+    public static void aFakePlayerIsPushedOnTheServer(GameTestHelper helper) {
+        area(helper, 14, 4);
+        FakePlayer fake = new FakePlayer(helper.getLevel(), new GameProfile(UUID.randomUUID(), "test-fake-player"));
+        fake.snapTo(helper.absoluteVec(new Vec3(4, 0, 1.5)));
+        helper.getLevel().addNewPlayer(fake);
+        ArmorStand beside = target(helper, 4, 3);
+        Body[] ram = new Body[1];
+        helper.startSequence()
+                .thenWaitUntil(() -> helper.assertTrue(ticking(helper, beside), "the stand beside it ticks"))
+                .thenExecute(() -> ram[0] = slider(helper, 1.5, 1.5, 4000, 6))
+                .thenWaitUntil(() -> helper.assertTrue(EVENTS.containsKey(fake), "it is run into"))
+                .thenExecuteAfter(2, () -> {
+                    helper.assertTrue(fake.getDeltaMovement().x > 0.2, "pushed: " + fake.getDeltaMovement());
+                    helper.assertFalse(physics(helper).isStopped(), "and the physics go on");
+                    ram[0].destroy();
+                    beside.discard();
+                    helper.getLevel().removePlayerImmediately(fake, Entity.RemovalReason.DISCARDED);
+                    done(helper, 14, 4);
+                });
+    }
+
+    /**
+     * On ice nothing slows a boat: run into from behind, still or gliding, it goes no faster than what ran into it. Nor
+     * does one whose moves push nothing.
+     */
+    @GameTest(batch = "minebox3d_push_glide", timeoutTicks = 1200)
+    public static void aBoatOnIceIsPushedNoFasterThanTheBodyGoes(GameTestHelper helper) {
+        area(helper, 30, 10);
+        ice(helper, 30, 10);
+        Entity still = helper.spawn(EntityTypes.OAK_BOAT, new Vec3(5, 0, 1.5));
+        Entity glides = helper.spawn(EntityTypes.OAK_BOAT, new Vec3(5, 0, 5));
+        Entity gentle = EntityAuthorityGameTest.pushingNothing(helper.spawn(EntityTypes.OAK_BOAT, new Vec3(5, 0, 8.5)));
+        List<Entity> boats = List.of(still, glides, gentle);
+        Body[] rams = new Body[3];
+        double[] fastest = new double[3];
+        helper.onEachTick(() -> {
+            for (int i = 0; i < 3; i++) {
+                fastest[i] = Math.max(fastest[i], boats.get(i).getDeltaMovement().x * 20);
+            }
+        });
+        helper.startSequence()
+                .thenWaitUntil(() -> helper.assertTrue(
+                        ticking(helper, still, glides, gentle) && boats.stream().allMatch(Entity::onGround),
+                        "the boats stand"))
+                .thenExecute(() -> {
+                    for (int i = 0; i < 3; i++) {
+                        rams[i] = slider(helper, 2, 1.5 + 3.5 * i, 4000, 10);
+                    }
+                    glides.setDeltaMovement(0.25, 0, 0);
+                    gentle.setDeltaMovement(0.25, 0, 0);
+                })
+                .thenExecuteAfter(30, () -> {
+                    for (int i = 0; i < 3; i++) {
+                        helper.assertTrue(
+                                fastest[i] > 8 && fastest[i] < 11, "run into at 10: " + Arrays.toString(fastest));
+                        rams[i].destroy();
+                        boats.get(i).discard();
+                    }
+                    done(helper, 30, 10);
+                });
+    }
+
+    /**
+     * The same where clients glide the boats at 6 m/s, or stand, whenever the push gets to them and however unevenly
+     * their moves get here: some ticks none does, the next two do. Nor does the body stop at where the boat was.
+     */
+    @GameTest(batch = "minebox3d_push_glide_client", timeoutTicks = 1200)
+    public static void aBoatItsClientGlidesIsPushedNoFasterThanTheBodyGoes(GameTestHelper helper) {
+        int[][] moves = {{1}, {1}, {1}, {1}, {0, 2}, {2, 0}, {1, 1, 0, 2}, {1, 0, 2, 1}, {0, 2, 1, 1}, {2, 1, 1, 0}};
+        int[] late = {1, 4, 1, 4, 2, 2, 2, 2, 2, 2};
+        int lanes = moves.length, width = 3 * lanes;
+        area(helper, 40, width);
+        List<ServerPlayer> players = new ArrayList<>();
+        List<Entity> boats = new ArrayList<>();
+        for (int i = 0; i < lanes; i++) {
+            players.add(join(helper, 1.5 + 3 * i, true));
+            boats.add(steered(helper, players.get(i)));
+        }
+        List<Body> rams = new ArrayList<>();
+        double[] x = new double[lanes], speed = new double[lanes];
+        List<Map<Integer, Double>> pushes = new ArrayList<>();
+        int[] tick = {0};
+        helper.onEachTick(() -> {
+            if (rams.isEmpty()) {
+                return;
+            }
+            for (int i = 0; i < lanes; i++) {
+                for (Vec3 push : pushesIn(sent(players.get(i)), boats.get(i))) {
+                    pushes.get(i).merge(tick[0] + late[i], push.x, Double::sum);
+                }
+                for (int move = moves[i][tick[0] % moves[i].length]; move > 0; move--) {
+                    x[i] += speed[i];
+                }
+                speed[i] += pushes.get(i).getOrDefault(tick[0], 0.0);
+                Entity boat = boats.get(i);
+                boat.setPos(x[i], boat.getY(), boat.getZ());
+            }
+            tick[0]++;
+        });
+        helper.startSequence()
+                .thenWaitUntil(() -> helper.assertTrue(ticking(helper, boats.toArray(Entity[]::new)), "the boats tick"))
+                .thenExecute(() -> {
+                    for (int i = 0; i < lanes; i++) {
+                        sent(players.get(i));
+                        pushes.add(new HashMap<>());
+                        x[i] = boats.get(i).getX();
+                        speed[i] = i < 2 ? 0 : 0.3;
+                    }
+                    for (int i = 0; i < lanes; i++) {
+                        rams.add(slider(helper, 1, 1.5 + 3 * i, 4000, 14));
+                    }
+                })
+                .thenExecuteAfter(35, () -> {
+                    List<String> wrong = new ArrayList<>();
+                    for (int i = 0; i < lanes; i++) {
+                        float ram = rams.get(i).linearVelocity(new Vector3f()).x;
+
+                        if (!(speed[i] * 20 > 9 && speed[i] * 20 < 14 && ram > 5)) {
+                            wrong.add(speed[i] * 20 + " m/s with moves as " + Arrays.toString(moves[i]) + ", the ram "
+                                    + ram);
+                        }
+                    }
+                    helper.assertTrue(wrong.isEmpty(), "run into at 14: " + wrong);
+                    rams.forEach(Body::destroy);
+                    boats.forEach(Entity::discard);
+                    players.forEach(MockPlayers::leave);
+                    done(helper, 40, width);
+                });
+    }
+
+    private static ServerPlayer join(GameTestHelper helper, double z, boolean withMod) {
+        ServerPlayer player = MockPlayers.join(helper);
+        player.setGameMode(GameType.SURVIVAL);
+        player.snapTo(helper.absoluteVec(new Vec3(4, 0, z)));
+        if (withMod) {
+            NetworkRegistry.onMinecraftRegister(player.connection.getConnection(), Set.of(PushedPayload.TYPE.id()));
+        }
+        return player;
+    }
+
+    private static Entity steered(GameTestHelper helper, ServerPlayer player) {
+        Entity boat = helper.spawn(EntityTypes.OAK_BOAT, helper.relativeVec(player.position()));
+        player.startRiding(boat, true, false);
+        helper.assertTrue(boat.getControllingPassenger() == player, "steering it");
+        return boat;
+    }
+
+    /** The first push the entity was given, blocks a tick. */
+    private static Vec3 pushOf(GameTestHelper helper, Entity entity) {
+        EntityPushedByBodyEvent first = FIRST.get(entity);
+        helper.assertTrue(first != null && first.getVelocityChange().x > 3, entity + " is pushed");
+        return first.getVelocityChange().scale(1 / 20.0);
+    }
+
+    private static void toldThePush(GameTestHelper helper, ServerPlayer player, Entity entity) {
+        Vec3 push = pushOf(helper, entity);
+        List<Object> sent = sent(player);
+        List<Vec3> pushes = pushesIn(sent, entity);
+        helper.assertTrue(
+                !pushes.isEmpty() && pushes.getFirst().distanceTo(push) < 1.0e-3,
+                "its client is told the push: " + pushes + " of " + push);
+        helper.assertTrue(
+                sent.stream()
+                        .noneMatch(packet -> packet instanceof ClientboundSetEntityMotionPacket motion
+                                && motion.id() == entity.getId()),
+                "and not a motion in place of its own");
+    }
+
+    private static List<Vec3> pushesIn(List<Object> sent, Entity entity) {
+        List<Vec3> pushes = new ArrayList<>();
+        for (Object packet : sent) {
+            if (packet instanceof ClientboundCustomPayloadPacket custom
+                    && custom.payload() instanceof PushedPayload push
+                    && push.entity() == entity.getId()) {
+                pushes.add(new Vec3(push.x(), push.y(), push.z()));
+            }
+        }
+        return pushes;
+    }
+
+    /** What the player's client was sent since this was last asked. */
+    private static List<Object> sent(ServerPlayer player) {
+        EmbeddedChannel toClient =
+                (EmbeddedChannel) player.connection.getConnection().channel();
+        List<Object> sent = new ArrayList<>();
+        for (Object packet; (packet = toClient.readOutbound()) != null; ) {
+            sent.add(packet);
+        }
+        return sent;
+    }
+
     @GameTest(batch = "minebox3d_push_cancel", timeoutTicks = 1200)
     public static void aCancelledPushOrAnImmovableEntityLeavesItWhereItIs(GameTestHelper helper) {
         area(helper, 10, 8);
@@ -210,15 +536,15 @@ public final class EntityPushGameTest {
                     boxes[0] = slider(helper, 0.5, 1.5, 4000, 6);
                     boxes[1] = slider(helper, 0.5, 4.5, 4000, 6);
                 })
-                .thenExecuteAfter(20, () -> {
-                    helper.assertTrue(EVENTS.containsKey(cancelled), "the push was offered");
+                .thenWaitUntil(() -> helper.assertTrue(EVENTS.containsKey(cancelled), "the push was offered"))
+                .thenExecuteAfter(10, () -> {
+                    helper.assertTrue(boxes[1].linearVelocity(new Vector3f()).x < 1, "and stops what hits it");
+                    helper.assertTrue(
+                            boxes[0].linearVelocity(new Vector3f()).x < 1, "a cancelled push holds it like a wall");
                     helper.assertTrue(Math.abs(cancelled.getX() - cancelledStart) < 0.05, "and, cancelled, not taken");
                     helper.assertTrue(
                             Math.abs(immovable.getX() - immovableStart) < 0.05 && !EVENTS.containsKey(immovable),
                             "an infinite mass is never pushed");
-                    helper.assertTrue(boxes[1].linearVelocity(new Vector3f()).x < 1, "and stops what hits it");
-                    helper.assertTrue(
-                            boxes[0].linearVelocity(new Vector3f()).x < 1, "a cancelled push holds it like a wall");
                     boxes[0].destroy();
                     boxes[1].destroy();
                     cancelled.discard();

@@ -69,7 +69,6 @@ public final class PhysicsDebugRenderer implements DebugRenderer.SimpleDebugRend
     /** Lines of one colour, one gizmo for them all: a section of terrain alone has thousands. */
     private static final class Wires implements Gizmo {
         private final int colour;
-        /** each line's two ends, one after the other */
         private final List<Vec3> ends = new ArrayList<>();
 
         Wires(int colour) {
@@ -94,11 +93,9 @@ public final class PhysicsDebugRenderer implements DebugRenderer.SimpleDebugRend
     public void emitGizmos(
             double camX, double camY, double camZ, DebugValueAccess debugValues, Frustum frustum, float partialTicks) {
         Minecraft minecraft = Minecraft.getInstance();
-        if (!enabled || minecraft.level == null) {
-            return;
-        }
-        LevelPhysics physics = LevelPhysics.existing(minecraft.level);
+        LevelPhysics physics = enabled && minecraft.level != null ? LevelPhysics.existing(minecraft.level) : null;
         if (physics == null) {
+            terrainLines.clear();
             return;
         }
         Vector3d position = new Vector3d();
@@ -179,7 +176,6 @@ public final class PhysicsDebugRenderer implements DebugRenderer.SimpleDebugRend
         return wires;
     }
 
-    /** Where a body is drawn: its points into the level's. */
     private record Pose(Vector3d position, Quaternionf rotation) {
         Vec3 at(Vector3f local) {
             Vector3f turned = rotation.transform(new Vector3f(local));
@@ -241,12 +237,8 @@ public final class PhysicsDebugRenderer implements DebugRenderer.SimpleDebugRend
                     wires.line(p.add(0, 0, -0.05), p.add(0, 0, 0.05));
                 }
             }
-            case Geometry.Mesh mesh -> {
-                // meshes on moving bodies are rare
-            }
-            case Geometry.HeightField field -> {
-                // static ground, drawn by whatever made it
-            }
+            case Geometry.Mesh mesh -> {} // rare on moving bodies
+            case Geometry.HeightField field -> {} // static ground, drawn by whatever made it
         }
     }
 

@@ -13,6 +13,7 @@ import net.minecraft.world.entity.Interaction;
 import net.minecraft.world.entity.Marker;
 import net.minecraft.world.entity.Mob;
 import net.minecraft.world.entity.decoration.BlockAttachedEntity;
+import net.minecraft.world.entity.decoration.Mannequin;
 import net.minecraft.world.level.Level;
 import net.neoforged.bus.api.IEventBus;
 import net.neoforged.neoforge.attachment.AttachmentType;
@@ -170,6 +171,7 @@ public final class EntityShapes {
         }
         if (entity instanceof BlockAttachedEntity
                 || entity instanceof Mob mob && mob.isNoAi()
+                || entity instanceof Mannequin mannequin && mannequin.getImmovable()
                 || entity instanceof Marker
                 || entity instanceof Interaction
                 || entity instanceof Display) {

@@ -33,7 +33,6 @@ sourceSets {
     main {
         java.srcDir new File(commonDir, 'src/main/java')
         resources.srcDir nativeResourcesDir
-        resources.srcDir 'src/generated/resources'
     }
     test {
         java.srcDir new File(commonDir, 'src/test/java')

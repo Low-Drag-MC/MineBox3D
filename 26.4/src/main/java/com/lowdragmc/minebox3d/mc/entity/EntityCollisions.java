@@ -96,6 +96,8 @@ public final class EntityCollisions {
     private static final float SKIN = 0.01f;
     /** How far a body may be into an entity's box and still be only touching it. */
     private static final float OVERLAP = 0.01f;
+    /** A body sweeps short of another by up to its linear slop: what stands on one that close does not sink on. */
+    private static final double RESTING = 0.005;
     /** How much further along an axis than its own sweep a move's step-up went, to have stepped over what cut it. */
     private static final double STEPPED_OVER = 1.0e-4;
     /** The least upward normal a top is stood and stepped on at, 45.6 degrees: near Unreal's walkable floor (0.71). */
@@ -679,9 +681,7 @@ public final class EntityCollisions {
     private static void shift(Entity entity, Vec3 by) {
         Vec3 from = entity.position(), to = from.add(by);
         entity.setPos(to);
-        Entity.Movement part = new Entity.Movement(from, to, by);
-        entity.addMovementThisTick(part);
-        ((EntityBases.Holder) entity).minebox3d$carried(part);
+        ((EntityBases.Holder) entity).minebox3d$carried(new Entity.Movement(from, to, by));
         entity.recordMovement(MoverType.SELF, by);
     }
 
@@ -962,6 +962,9 @@ public final class EntityCollisions {
                 ground = top
                         ? stopping.body()
                         : null; // a fall ended on a body's top; otherwise on blocks, or not at all
+                if (ground != null && ground == base && allowed > -RESTING) {
+                    allowed = 0; // Minecraft would take each such sinking for a fall and a landing
+                }
             }
             if (main && stopping != null) {
                 int i = axis.ordinal();
@@ -1074,8 +1077,12 @@ public final class EntityCollisions {
                 double bodyV =
                         (axis == Direction.Axis.X ? velocity.x : axis == Direction.Axis.Y ? velocity.y : velocity.z)
                                 / 20;
-                if ((v - bodyV) * sign <= 0) {
-                    continue; // it is getting away as fast
+                if ((v - bodyV) * sign <= 0) { // it is getting away as fast
+                    if (axis != Direction.Axis.Y && !stopped[i]) {
+                        kept[i] = v;
+                        pushedSideways = true;
+                    }
+                    continue;
                 }
                 float m = effectiveMass(body, at, axis, sign);
                 float entityMass = entityMass();

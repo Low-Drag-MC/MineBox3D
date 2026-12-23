@@ -6,6 +6,7 @@ import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
 import com.lowdragmc.minebox3d.mc.entity.EntityBases;
 import com.lowdragmc.minebox3d.mc.entity.EntityCollisions;
 import com.lowdragmc.minebox3d.mc.sync.SyncedRiders;
+import java.util.ArrayDeque;
 import java.util.List;
 import java.util.Optional;
 import net.minecraft.world.entity.Entity;
@@ -14,7 +15,9 @@ import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
 import net.minecraft.world.phys.shapes.VoxelShape;
 import org.jetbrains.annotations.Nullable;
+import org.spongepowered.asm.mixin.Final;
 import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.Shadow;
 import org.spongepowered.asm.mixin.Unique;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
@@ -43,6 +46,35 @@ public abstract class EntityMixin implements EntityBases.Holder {
     @Override
     public void minebox3d$setBase(EntityBases.@Nullable Base base) {
         minebox3d$base = base;
+    }
+
+    @Shadow
+    @Final
+    private ArrayDeque<Entity.Movement> movementThisTick;
+
+    /** The last part of its way that was a body's doing. */
+    @Unique
+    @Nullable
+    private Entity.Movement minebox3d$carried;
+
+    @Override
+    public void minebox3d$carried(Entity.Movement part) {
+        ((Entity) (Object) this).addMovementThisTick(part);
+        minebox3d$carried = part;
+    }
+
+    /**
+     * Minecraft has a gap between its last part and where the entity is now be a part of its way too. Teleported off
+     * the body it went none: from where its tick began, as Minecraft has it for one that did not move.
+     */
+    @Inject(method = "applyEffectsFromBlocks()V", at = @At("HEAD"))
+    private void minebox3d$fromWhereItWasPut(CallbackInfo ci) {
+        Entity self = (Entity) (Object) this;
+        Entity.Movement last = movementThisTick.peekLast();
+        if (last != null && last == minebox3d$carried && !last.to().equals(self.position())) {
+            movementThisTick.add(new Entity.Movement(self.oldPosition(), self.position()));
+        }
+        minebox3d$carried = null;
     }
 
     /**

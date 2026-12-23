@@ -14,11 +14,15 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.gametest.framework.GameTestHelper;
 import net.minecraft.network.syncher.SynchedEntityData;
 import net.minecraft.server.level.ServerLevel;
+import net.minecraft.util.ProblemReporter;
 import net.minecraft.world.damagesource.DamageSource;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.entity.animal.pig.Pig;
 import net.minecraft.world.entity.decoration.ArmorStand;
+import net.minecraft.world.entity.decoration.Mannequin;
+import net.minecraft.world.level.storage.TagValueInput;
+import net.minecraft.world.level.storage.TagValueOutput;
 import net.minecraft.world.level.storage.ValueInput;
 import net.minecraft.world.level.storage.ValueOutput;
 import net.minecraft.world.phys.Vec3;
@@ -84,6 +88,22 @@ public final class EntityProxyGameTest {
     private static boolean asTallAs(Body body, Entity entity) {
         float[] bounds = body.bounds(new float[6]);
         return Math.abs(bounds[4] - bounds[1] - entity.getBbHeight()) < 0.05f;
+    }
+
+    @GameTest(batch = "minebox3d_proxy_mannequin", timeoutTicks = 60)
+    public static void noBodyMovesAnImmovableMannequin(GameTestHelper helper) {
+        Mannequin mannequin = helper.spawn(EntityType.MANNEQUIN, new Vec3(0.5, 0, 0.5));
+        EntityProxies entities = physics(helper).entities();
+        helper.assertTrue(Float.isFinite(entities.massOf(mannequin)), "one that can move weighs something");
+        TagValueOutput output = TagValueOutput.createWithContext(
+                ProblemReporter.DISCARDING, helper.getLevel().registryAccess());
+        mannequin.saveWithoutId(output);
+        output.putBoolean("immovable", true);
+        mannequin.load(TagValueInput.create(
+                ProblemReporter.DISCARDING, helper.getLevel().registryAccess(), output.buildResult()));
+        helper.assertTrue(entities.massOf(mannequin) == Float.POSITIVE_INFINITY, "an immovable one is a wall");
+        mannequin.discard();
+        helper.succeed();
     }
 
     @GameTest(batch = "minebox3d_proxy_life", timeoutTicks = 60)

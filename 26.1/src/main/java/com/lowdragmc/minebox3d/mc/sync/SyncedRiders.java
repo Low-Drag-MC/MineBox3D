@@ -49,8 +49,8 @@ import org.joml.Vector3f;
  *
  * <p><b>Server to clients</b> ({@link RiderPayload}): each entity on a synced body is told, when it changes, to the
  * clients that track it and have the body; the client keeps it there on its replica after each tick's physics, and
- * Minecraft's own movement packets for it are let go meanwhile (ClientPacketListenerMixin) — its walk animation
- * follows its steps on the body, not the body's travel (LivingEntityMixin).
+ * Minecraft's own movement packets for it are let go meanwhile (EntityMixin, ClientPacketListenerMixin) — its walk
+ * animation follows its steps on the body, not the body's travel (LivingEntityMixin).
  *
  * <p><b>The hold</b>: after the server puts a player somewhere (a teleport, a respawn, joining) its client holds the
  * player still until the server says it has sent the bodies around there ({@link BodySyncPayload#SETTLED}), at most
@@ -568,7 +568,9 @@ public final class SyncedRiders {
     /** Whether the server says the entity stands on a body here (client): kept there, its movement packets let go. */
     public boolean isPlaced(Entity entity) {
         Placed place = placed.get(entity.getId());
-        return place != null && physics.sync().bodyFor(place.rider.body()) != null;
+        return place != null
+                && !EntityBases.carriesItself(entity)
+                && physics.sync().bodyFor(place.rider.body()) != null;
     }
 
     /**

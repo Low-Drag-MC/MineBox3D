@@ -96,7 +96,6 @@ public final class GameTests {
         }
     }
 
-    /** The test classes' methods marked {@code with}, in the order of their names. */
     private static List<Method> methods(Class<? extends Annotation> with) {
         return ModList.get()
                 .getModFileById(MineBox3D.MOD_ID)

@@ -72,7 +72,7 @@ public final class EntityBases {
 
         void minebox3d$setBase(@Nullable Base base);
 
-        /** A part of the entity's way this tick that a body moved it, not the entity itself: no part of a fall. */
+        /** Adds {@code part}, along which a body moved the entity, to the way it goes this tick: no part of a fall. */
         void minebox3d$carried(Entity.Movement part);
     }
 

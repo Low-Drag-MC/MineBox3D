@@ -9,7 +9,7 @@ import net.neoforged.neoforge.event.entity.EntityEvent;
 /**
  * <b>A body moved into an entity hard enough to push it</b> (design doc {@code 04-entities-and-bodies.md} §2): fired
  * on {@code NeoForge.EVENT_BUS}, on the server's level thread, once per entity per tick, just before the push is added
- * to the entity's motion.
+ * to the entity's motion — by its client, for what a client moves.
  *
  * <p>Cancel it to leave the entity where it is; change {@link #setVelocityChange the velocity change} to push harder
  * or softer. MineBox3D does no damage on its own — a mod that wants a falling crate to hurt does it here, from

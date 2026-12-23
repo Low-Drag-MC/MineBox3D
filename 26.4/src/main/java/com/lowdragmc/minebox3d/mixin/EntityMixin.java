@@ -62,19 +62,39 @@ public abstract class EntityMixin implements EntityBases.Holder {
 
     @Override
     public void minebox3d$carried(Entity.Movement part) {
-        if (minebox3d$carried != null && minebox3d$carried.size() >= 100) {
-            minebox3d$letGoCarried(); // its way never taken: Minecraft puts the first parts of its own together too
-        }
-        if (minebox3d$carried == null) {
+        if (minebox3d$wasLastCarried() && movementThisTick.getLast().to().equals(part.from())) {
+            // no tick of its own since: one part, or Minecraft puts the first of a hundred together as another
+            minebox3d$carried.removeLast();
+            Vec3 from = movementThisTick.removeLast().from();
+            part = new Entity.Movement(from, part.to(), part.to().subtract(from));
+        } else if (minebox3d$carried == null) {
             minebox3d$carried = new ArrayList<>();
+        } else if (minebox3d$carried.size() >= 100) { // its way is never taken along the blocks
+            minebox3d$carried.clear();
         }
+        ((Entity) (Object) this).addMovementThisTick(part);
         minebox3d$carried.add(part);
     }
 
-    /** This tick's way is about to be taken along the blocks, the last one let go: its carried parts too. */
+    @Unique
+    private boolean minebox3d$wasLastCarried() {
+        return minebox3d$carried != null
+                && !minebox3d$carried.isEmpty()
+                && minebox3d$carried.getLast() == movementThisTick.peekLast();
+    }
+
+    /**
+     * This tick's way is about to be taken along the blocks, the last one let go: its carried parts too. Minecraft has
+     * a gap between its last part and where the entity is now be a part of it. Teleported off the body it went none:
+     * from where its tick began, as Minecraft has it for one that did not move.
+     */
     @Inject(method = "applyEffectsFromBlocks()V", at = @At("HEAD"))
     private void minebox3d$takeCarried(CallbackInfo ci) {
         minebox3d$letGoCarried();
+        Entity self = (Entity) (Object) this;
+        if (minebox3d$wasLastCarried() && !movementThisTick.getLast().to().equals(self.position())) {
+            movementThisTick.add(new Entity.Movement(self.oldPosition(), self.position()));
+        }
     }
 
     @Unique

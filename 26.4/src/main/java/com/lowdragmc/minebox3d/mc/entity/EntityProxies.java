@@ -24,6 +24,7 @@ import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 import net.minecraft.network.protocol.game.ClientboundAddEntityMotionPacket;
+import net.minecraft.network.protocol.game.ClientboundSetEntityMotionPacket;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.level.Level;
@@ -82,6 +83,8 @@ public final class EntityProxies implements AutoCloseable {
     private static final float PUSH_SPEED = 0.1f;
     /** Ticks a push to an entity whose pushes show late counts as going away before it shows: a generous round trip. */
     private static final int UNECHOED_TICKS = 6;
+    /** Ticks without a move from its client that a client-moved entity counts as going on. */
+    private static final int SILENT_TICKS = 3;
     /** Ticks a proxy stays force-capped after it last came onto a body: not made and unmade at every graze. */
     private static final int CAPPED_TICKS = 5;
     /** How stiffly a force-capped proxy is pulled after its entity: Hz, critically damped. */
@@ -324,6 +327,7 @@ public final class EntityProxies implements AutoCloseable {
             double dx = x - proxy.lastX, dy = y - proxy.lastY, dz = z - proxy.lastZ;
             proxy.clientMoved = isClientMoved(entity);
             proxy.pushesShowLate = EntityAuthority.pushesShowLate(entity);
+            readMotion(proxy, dx, dy, dz, teleport);
             readFreedom(proxy, entity, dx, dy, dz);
             double tx = x, ty = y, tz = z;
             stepping[0] = false;
@@ -364,6 +368,7 @@ public final class EntityProxies implements AutoCloseable {
             boolean teleported =
                     !pushes || stepped || proxy.stepped || dx * dx + dy * dy + dz * dz > teleport * teleport;
             proxy.stepped = stepped;
+            proxy.put = teleported;
             proxy.wasOnGround = entity.onGround();
             boolean capping = settings.strength > 0 && proxy.mass < Float.POSITIVE_INFINITY && !teleported;
             if (capping && tick - proxy.pressedTick > CAPPED_TICKS && comesOntoABody(proxy, entity, tx, ty, tz)) {
@@ -474,6 +479,11 @@ public final class EntityProxies implements AutoCloseable {
             Body base = proxy.weighs;
             if (base != null && base.isValid()) {
                 base.applyForce(0, -proxy.weight, 0, proxy.weighX, proxy.weighY, proxy.weighZ);
+            }
+            if (proxy.capped && proxy.body.isValid()) {
+                proxy.body.linearVelocity(proxy.velocity);
+            } else {
+                proxy.velocity.set(proxy.kinematicX, proxy.kinematicY, proxy.kinematicZ);
             }
         }
     }
@@ -587,24 +597,20 @@ public final class EntityProxies implements AutoCloseable {
         if (normal.dot(proxy.heldX, proxy.heldY, proxy.heldZ) > 0.7f) {
             return; // the way it was pushed and did not go: something holds it
         }
-        // the pair closed at -normalVelocity against the proxy as it was driven (the entity's motion); the body's own
-        // speed is that plus the proxy's
-        float approach = -contacts.normalVelocity(fastest);
-        float bodySpeed = approach + normal.dot(proxy.kinematicX, proxy.kinematicY, proxy.kinematicZ);
-        if (bodySpeed <= PUSH_SPEED || approach <= PUSH_SPEED) {
+        float met = -contacts.normalVelocity(fastest);
+        float bodySpeed = met + normal.dot(proxy.velocity);
+        if (bodySpeed <= PUSH_SPEED || met <= PUSH_SPEED) {
             return; // it rests there, or the entity walked into it
         }
-        float scale = 1;
-        if (proxy.unechoedX != 0 || proxy.unechoedY != 0 || proxy.unechoedZ != 0) {
-            // pushed, the push not shown yet (pushesShowLate): it is going away at that push, whatever its proxy does
-            float away = normal.dot(proxy.unechoedX, proxy.unechoedY, proxy.unechoedZ);
-            if (away > 0) {
-                if (approach - away <= PUSH_SPEED) {
-                    return;
-                }
-                scale = (approach - away) / approach;
-                approach -= away;
-            }
+        // how fast it comes at the entity itself, which may be going away faster than its proxy: one force-capped is
+        // held up, one put where its entity is stands still, and a push may not show yet (pushesShowLate)
+        float goes = proxy.clientMoved || proxy.put
+                ? normal.dot(proxy.moved)
+                : normal.dot(proxy.kinematicX, proxy.kinematicY, proxy.kinematicZ);
+        float pushed = Math.max(0, normal.dot(proxy.unechoedX, proxy.unechoedY, proxy.unechoedZ));
+        float approach = Math.min(met, bodySpeed - goes - pushed);
+        if (approach <= PUSH_SPEED || pushed > 0 && other == proxy.unechoedBy) {
+            approach = 0; // no push, or the same one again; but nothing for the body to stop at either (settle)
         }
         Hit hit = null;
         for (Hit known : proxy.hits) {
@@ -616,11 +622,12 @@ public final class EntityProxies implements AutoCloseable {
         if (hit == null) {
             hit = new Hit(other);
             proxy.hits.add(hit);
-        } else if (approach <= hit.approach) {
+        } else if (met <= hit.met) {
             return;
         }
+        hit.met = met;
         hit.approach = approach;
-        hit.impulse = impulse * scale;
+        hit.impulse = impulse;
         hit.normal.set(normal);
         // where Box3D pushed the body, which way and how hard, to give its share back at the same points along the
         // same normals: no spin it did not have, and what cancelled out still cancels
@@ -630,7 +637,7 @@ public final class EntityProxies implements AutoCloseable {
             if (otherBody(j) == other) {
                 contacts.anchor(j, anchor);
                 double x = center.x + anchor.x, y = center.y + anchor.y, z = center.z + anchor.z;
-                hit.add(x, y, z, contacts.normal(j, anchor), contacts.totalNormalImpulse(j) * scale);
+                hit.add(x, y, z, contacts.normal(j, anchor), contacts.totalNormalImpulse(j));
             }
         }
     }
@@ -641,34 +648,43 @@ public final class EntityProxies implements AutoCloseable {
      * the collision would have moved both on together: the entity by {@code P / (m + M)}, and the body would have kept
      * {@code m / (m + M)} of {@code P} — given back at the points Box3D took it at, each along its own normal. Nothing
      * is given back that Box3D did not take. {@code P} is the points' impulses added as vectors: held between two of
-     * the body's shapes, the entity is pushed by what does not cancel out.
+     * the body's shapes, the entity is pushed by what does not cancel out. An entity going away faster than its proxy
+     * meets the body at less than {@code v}: it takes that much less, and the body gets the rest back.
      */
     private void settle(Proxy proxy, Hit hit) {
         Body other = hit.body;
         if (!other.isValid() || !proxy.body.isValid() || other.type() != BodyType.DYNAMIC) {
             return;
         }
-        float bodyMass = hit.impulse / hit.approach;
+        // a force-capped proxy gives way itself, so P / v is not the body's mass alone
+        float bodyMass = proxy.capped ? other.mass() : hit.impulse / hit.met;
         float entityShare = 1 / (bodyMass + proxy.mass);
-        float change = hit.impulse * entityShare;
-        Vector3f n = hit.normal;
-        // pushes along one way do not add up (two bodies side by side): each asks for its own, only what is missing
-        // is added
-        float missing = change - n.dot(proxy.pushX, proxy.pushY, proxy.pushZ);
-        if (missing > 0) {
-            proxy.pushX += missing * n.x;
-            proxy.pushY += missing * n.y;
-            proxy.pushZ += missing * n.z;
+        float change = bodyMass * hit.approach * entityShare;
+        if (change > 0) {
+            // pushes along one way do not add up (two bodies side by side): each asks for its own, only what is missing
+            // is added
+            Vector3f n = hit.normal;
+            float missing = change - n.dot(proxy.pushX, proxy.pushY, proxy.pushZ);
+            if (missing > 0) {
+                proxy.pushX += missing * n.x;
+                proxy.pushY += missing * n.y;
+                proxy.pushZ += missing * n.z;
+            }
+            if (change > proxy.strongest) {
+                proxy.strongest = change;
+                proxy.pusher = other;
+            }
+            proxy.approach = Math.max(proxy.approach, hit.approach);
         }
-        if (change > proxy.strongest) {
-            proxy.strongest = change;
-            proxy.pusher = other;
+
+        float hitShare = hit.approach / hit.met, entityTook = change * proxy.mass / hit.impulse;
+        // what only the proxy, behind its entity, held up. ⚠️ Given back at the centre: at the points it would spin a
+        // body held up tick after tick, as the ground the body stands on took part of that turning
+        float heldUp = hit.impulse * Math.max(0, Math.min(1 - hitShare, 1 - entityTook));
+        if (heldUp > 0) {
+            other.applyLinearImpulseToCenter(heldUp * hit.normal.x, heldUp * hit.normal.y, heldUp * hit.normal.z);
         }
-        proxy.approach = Math.max(proxy.approach, hit.approach);
-        if (proxy.capped) {
-            return; // a force-capped proxy has a mass: Box3D shared the collision between the two itself
-        }
-        float bodyShare = bodyMass * entityShare;
+        float bodyShare = Math.max(0, hitShare - entityTook);
         for (int i = 0; i < hit.points; i++) {
             float back = hit.pointImpulses[i] * bodyShare;
             other.applyLinearImpulse(
@@ -687,13 +703,13 @@ public final class EntityProxies implements AutoCloseable {
     }
 
     /**
-     * A body that ran into an entity in this tick's steps, at its fastest: the way its impulse pushes the entity, its
-     * speed, and per point the impulse and normal.
+     * A body that ran into an entity in this tick's steps, at its fastest: the way its impulse pushes the entity, the
+     * speeds it came at the proxy ({@code met}) and at the entity, and per point the impulse and normal.
      */
     private static final class Hit {
         final Body body;
         final Vector3f normal = new Vector3f();
-        float approach, impulse;
+        float met, approach, impulse;
         int points;
         double[] pointXs = new double[4], pointYs = new double[4], pointZs = new double[4];
         float[] pointImpulses = new float[4];
@@ -752,27 +768,53 @@ public final class EntityProxies implements AutoCloseable {
                 // it moves by it some ticks from now (its client a round trip on; a mod's own schedule): until then it
                 // is going away at this push whatever its proxy does (observe), rather than pushed again by the same
                 // body for the same hit
+                if (proxy.unechoedX == 0 && proxy.unechoedY == 0 && proxy.unechoedZ == 0) {
+                    proxy.unpushed.set(proxy.moved);
+                }
                 proxy.unechoedX += (float) velocity.x;
                 proxy.unechoedY += (float) velocity.y;
                 proxy.unechoedZ += (float) velocity.z;
+                proxy.unechoedBy = pusher;
                 proxy.unechoedTicks = 0;
             }
         }
     }
 
     /**
-     * The way Minecraft's explosions push. What a client moves — a player, or what one steers — is pushed there, by the
-     * push itself: the motion the server has for it is not the client's, and is damped, or stopped, by the entity's own
-     * tick before Minecraft next sends it.
+     * What a client moves (a player, or what one steers) is pushed there, the server's motion of it not being its own. A
+     * player a mod moves on the server is told the server's motion.
      */
     private static void push(Entity entity, Vec3 motion) {
-        if (entity.getControllingPassengerOrSelf() instanceof ServerPlayer player) {
-            player.connection.send(new ClientboundAddEntityMotionPacket(entity.getId(), motion));
-            if (!entity.canSimulateMovement()) {
-                return;
+        if (entity.getControllingPassengerOrSelf() instanceof ServerPlayer player
+                && EntityAuthority.clientMoves(entity)) {
+            if (entity == player) {
+                if (player.syncVelocity) {
+                    // hurt in the push's event, say: its motion sent later would replace the push
+                    player.syncVelocity = false;
+                    player.connection.send(new ClientboundSetEntityMotionPacket(player));
+                }
+                player.push(motion); // the server's own run of the player
             }
+            player.connection.send(new ClientboundAddEntityMotionPacket(entity.getId(), motion));
+            return;
         }
         entity.push(motion);
+        if (entity instanceof ServerPlayer player) {
+            player.connection.send(new ClientboundSetEntityMotionPacket(player));
+        }
+    }
+
+    /** How fast the entity was seen to go: a client's moves come unevenly, none in one tick and two in the next. */
+    private static void readMotion(Proxy proxy, double dx, double dy, double dz, double teleport) {
+        double squared = dx * dx + dy * dy + dz * dz;
+        if (squared == 0 && proxy.clientMoved && proxy.silentTicks < SILENT_TICKS && proxy.moved.lengthSquared() > 0) {
+            proxy.silentTicks++;
+            return;
+        }
+        int ticks = proxy.silentTicks + 1;
+        double perSecond = squared > teleport * teleport * ticks * ticks ? 0 : 20.0 / ticks;
+        proxy.moved.set(dx * perSecond, dy * perSecond, dz * perSecond);
+        proxy.silentTicks = 0;
     }
 
     /**
@@ -786,20 +828,29 @@ public final class EntityProxies implements AutoCloseable {
                 || !level.noCollision(entity, entity.getBoundingBox().move(0, -0.05, 0));
         proxy.heldX = proxy.heldY = proxy.heldZ = 0;
         if (proxy.pushesShowLate) {
-            // its move of a push comes late: not seen moving is not held. The push it has not shown yet is let go once
-            // it shows, or after UNECHOED_TICKS
+            // its move of a push comes late: held only if it has not shown it after UNECHOED_TICKS
             float unechoed = (float) Math.sqrt(proxy.unechoedX * proxy.unechoedX
                     + proxy.unechoedY * proxy.unechoedY
                     + proxy.unechoedZ * proxy.unechoedZ);
-            if (unechoed > 0
-                    && (++proxy.unechoedTicks > UNECHOED_TICKS
-                            || (dx * proxy.unechoedX + dy * proxy.unechoedY + dz * proxy.unechoedZ) / unechoed
-                                    >= 0.5 * unechoed / 20)) {
-                proxy.unechoedX = proxy.unechoedY = proxy.unechoedZ = 0;
+            if (unechoed > 0) {
+                boolean shown = proxy.moved
+                                .sub(proxy.unpushed, new Vector3f())
+                                .dot(proxy.unechoedX, proxy.unechoedY, proxy.unechoedZ)
+                        >= 0.5f * unechoed * unechoed;
+                boolean held = !shown && ++proxy.unechoedTicks > UNECHOED_TICKS;
+                if (held) {
+                    proxy.heldX = proxy.unechoedX / unechoed;
+                    proxy.heldY = proxy.unechoedY / unechoed;
+                    proxy.heldZ = proxy.unechoedZ / unechoed;
+                }
+                if (shown || held) {
+                    proxy.forgetUnechoed();
+                }
             }
             proxy.pushGiven = null;
             return;
         }
+        proxy.forgetUnechoed(); // its client no longer moves it
         // the push given last, against the move the entity made since — once it has ticked: one that has not ticked has
         // not moved at all, held or not (an entity in a chunk that does not tick entities)
         Vec3 push = null;
@@ -1158,8 +1209,8 @@ public final class EntityProxies implements AutoCloseable {
         long lastSeen;
         /** where the entity was at the last update, and where its proxy was driven to */
         double lastX, lastY, lastZ, targetX, targetY, targetZ;
-        /** at the last update: the entity on the ground; stepping up, so put rather than driven */
-        boolean wasOnGround, stepped;
+        /** at the last update: the entity on the ground; stepping up, so put rather than driven; put */
+        boolean wasOnGround, stepped, put;
         /** what this tick's steps pushed the entity by, m/s, and the body that pushed hardest */
         float pushX, pushY, pushZ, strongest, approach;
 
@@ -1169,6 +1220,12 @@ public final class EntityProxies implements AutoCloseable {
         final List<Hit> hits = new ArrayList<>(0);
         /** m/s: how the proxy is driven this tick */
         float kinematicX, kinematicY, kinematicZ;
+        /** m/s: what the proxy itself goes at into the coming step; a force-capped one is held up on its way */
+        final Vector3f velocity = new Vector3f();
+        /** m/s: how the entity was last seen to go ({@link #readMotion}), and the ticks since */
+        final Vector3f moved = new Vector3f();
+
+        int silentTicks;
         /** the body the entity weighs on this tick, with its weight (N) and where */
         @Nullable
         Body weighs;
@@ -1187,6 +1244,11 @@ public final class EntityProxies implements AutoCloseable {
         boolean pushesShowLate;
         /** m/s: pushes given to an entity whose pushes show late that it has not shown yet, and for how many ticks */
         float unechoedX, unechoedY, unechoedZ;
+        /** m/s: how it went before those pushes; the body that gave the last */
+        final Vector3f unpushed = new Vector3f();
+
+        @Nullable
+        Body unechoedBy;
 
         int unechoedTicks;
         /** what it can give this tick: standing on something; the way it was held last tick (unit, or zero) */
@@ -1213,6 +1275,11 @@ public final class EntityProxies implements AutoCloseable {
         void clearPush() {
             pushX = pushY = pushZ = strongest = approach = 0;
             pusher = null;
+        }
+
+        void forgetUnechoed() {
+            unechoedX = unechoedY = unechoedZ = 0;
+            unechoedBy = null;
         }
     }
 }

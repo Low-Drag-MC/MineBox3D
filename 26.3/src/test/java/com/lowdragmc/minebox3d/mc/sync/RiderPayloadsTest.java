@@ -45,5 +45,7 @@ class RiderPayloadsTest {
         }
         PushPayload push = new PushPayload(42, 10.5f, -1, 0, 0.25f, 0.5f, -0.75f);
         assertEquals(push, roundTrip(PushPayload.CODEC, push));
+        PushedPayload pushed = new PushedPayload(7, 0.25f, 0, -1.5f);
+        assertEquals(pushed, roundTrip(PushedPayload.CODEC, pushed));
     }
 }

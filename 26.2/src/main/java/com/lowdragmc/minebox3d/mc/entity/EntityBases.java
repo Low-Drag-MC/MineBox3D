@@ -70,6 +70,9 @@ public final class EntityBases {
         Base minebox3d$base();
 
         void minebox3d$setBase(@Nullable Base base);
+
+        /** Adds {@code part}, along which a body moved the entity, to the way it goes this tick. */
+        void minebox3d$carried(Entity.Movement part);
     }
 
     /**
