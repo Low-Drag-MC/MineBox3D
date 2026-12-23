@@ -673,10 +673,12 @@ EntityStudio 58-3b review（两个只读 opus 并行）里原生扫掠的一高�
     - 「推已经看到了」原来只看有没有往那边走，本来就在走的立刻就算。⇒ 看比推之前快了多少（`unpushed`）；没看到之前，同一个刚体不再推（`unechoedBy`）。
     - 客户端的移动包到得不均匀，这一 tick 没有、下一 tick 两个，没有的那一 tick 被当成静止。⇒ 沿用上一次的速度，最多 3 tick；再来时按经过的 tick 平均（`readMotion`）。
   - **撞上客户端说了算的实体，刚体当场停死**：推要一个来回才看得到，这几 tick 代理还停在原处，像墙一样把箱子的动量全拿走（2 t、14 m/s 的箱子停到 0–5 m/s）。⇒ 只因为代理落后才被挡住的那部分冲量还给刚体（`settle`），它等着代理走开、带着自己的速度继续；6 tick 还没看到推，才算被什么挡着，当墙。还的时候作用在质心：作用在接触点的话，一 tick 一 tick 等下来箱子会越转越快。限力的代理也按同一套还，§18 记下的「动量丢」因此好了大半：关节每一步还在往回拉，这部分不还。
-- 其他：事件里造成伤害的，先发击退、再发推，否则推会被下一个运动包盖掉；`FakePlayer` 的连接没有 channel，不能问它有没有装 mod（问了会抛异常，整个关卡的物理停掉）；推到一半下船，没看到的推跟着清掉，否则之后从同一侧来的慢一点的刚体推不动它。
+- 其他：事件里造成伤害的，先发击退、再发推，否则推会被下一个运动包盖掉；`FakePlayer` 的连接没有 channel，不能问它有没有装 mod（问了会抛异常，整个 level 的物理停掉）；推到一半下船，没看到的推跟着清掉，否则之后从同一侧来的慢一点的刚体推不动它。
+- 实体追着刚体走（刚体比它快）：移动扫到刚体还没走开的位置，被挡下，速度清零。其实撞不上，⇒ 保住自己的速度，也不算撞墙（`settle`；GameTest `aStandBehindAFasterCrateKeepsItsSpeed`）。
 - 不变的：没装 MineBox3D 的客户端驾驶的载具照旧推不动（它的运动服务端说了不算，它也看不见刚体）。
 - 测试（每一条都把对应的修复去掉跑过，会红）：
   - GameTest `whatAClientMovesIsPushedByItsClient`（玩家、没装 mod 的玩家、玩家的船、mod 移动的船、事件里受伤的玩家）、`aBoatOnIceIsPushedNoFasterThanTheBodyGoes`（静止、滑行、移动不推刚体的）、`aBoatItsClientGlidesIsPushedNoFasterThanTheBodyGoes`（模拟客户端，10 种到包节奏和延迟：修之前最快 30 m/s，修之后 9.8–13.6，箱子 14；完全守恒是 13.6）、`aBoatLeftMidPushIsPushedAnew`、`aFakePlayerIsPushedOnTheServer`。
   - MP `mb3_mp_player_pushed`：玩家按推的速度走，箱子跟着往前；船不丢自己的速度、得到推的那一份；站在下降的升降台上，玩家、盔甲架、玩家的船都没有落地事件。
-  - 全量：JUnit 全过、GameTest 139/139（连跑六遍）、MP 全过（94 项）。
+  - 全量：JUnit 全过、GameTest 140/140、MP 全过（94 项）。
+- 测试的场地共用一块地：别的测试铺的冰会留在下面，`aBoatLeftMidPushIsPushedAnew` 一度是靠它才过的。⇒ `TestArea.clear` 每次重铺地面，要冰的自己铺。
 - review（独立只读）：没有高。中四个（没有移动包的 tick 里刚体丢动量、推到一半下船、`FakePlayer`、「直接放过去」的代理）和低里的受伤、站着时的计数、来得晚的几个包被当成传送，都修了。

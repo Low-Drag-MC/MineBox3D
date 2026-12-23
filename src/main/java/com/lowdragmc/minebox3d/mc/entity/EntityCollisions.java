@@ -1086,8 +1086,12 @@ public final class EntityCollisions {
                 double bodyV =
                         (axis == Direction.Axis.X ? velocity.x : axis == Direction.Axis.Y ? velocity.y : velocity.z)
                                 / 20;
-                if ((v - bodyV) * sign <= 0) {
-                    continue; // it is getting away as fast
+                if ((v - bodyV) * sign <= 0) { // it is getting away as fast
+                    if (axis != Direction.Axis.Y && !stopped[i]) {
+                        kept[i] = v;
+                        pushedSideways = true;
+                    }
+                    continue;
                 }
                 float m = effectiveMass(body, at, axis, sign);
                 float entityMass = entityMass();

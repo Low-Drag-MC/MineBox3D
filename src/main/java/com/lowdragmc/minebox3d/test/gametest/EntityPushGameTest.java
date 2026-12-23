@@ -112,6 +112,14 @@ public final class EntityPushGameTest {
         helper.succeed();
     }
 
+    private static void ice(GameTestHelper helper, int x1, int z1) {
+        for (int x = -1; x <= x1; x++) {
+            for (int z = -1; z <= z1; z++) {
+                helper.setBlock(x, -1, z, Blocks.BLUE_ICE);
+            }
+        }
+    }
+
     /** A frictionless box sliding along +x at {@code speed} on the ground. */
     private static Body slider(GameTestHelper helper, double x, double z, float density, float speed) {
         return slider(physics(helper), helper, x, z, density, speed);
@@ -302,6 +310,7 @@ public final class EntityPushGameTest {
     @PrefixGameTestTemplate(false)
     public static void aBoatLeftMidPushIsPushedAnew(GameTestHelper helper) {
         area(helper, 14, 4);
+        ice(helper, 14, 4);
         ServerPlayer player = join(helper, 1.5, true);
         Entity boat = steered(helper, player);
         Body[] ram = new Body[1];
@@ -361,11 +370,7 @@ public final class EntityPushGameTest {
     @PrefixGameTestTemplate(false)
     public static void aBoatOnIceIsPushedNoFasterThanTheBodyGoes(GameTestHelper helper) {
         area(helper, 30, 10);
-        for (int x = -1; x <= 30; x++) {
-            for (int z = 0; z <= 10; z++) {
-                helper.setBlock(x, -1, z, Blocks.BLUE_ICE);
-            }
-        }
+        ice(helper, 30, 10);
         Entity still = helper.spawn(EntityType.BOAT, new Vec3(5, 0, 1.5));
         Entity glides = helper.spawn(EntityType.BOAT, new Vec3(5, 0, 5));
         Entity gentle = EntityAuthorityGameTest.pushingNothing(helper.spawn(EntityType.BOAT, new Vec3(5, 0, 8.5)));

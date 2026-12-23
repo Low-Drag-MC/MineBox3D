@@ -67,7 +67,13 @@ final class TestArea {
         return true;
     }
 
+    /** The area emptied, and the ground under it laid anew: areas of other tests before it lay there. */
     static void clear(GameTestHelper helper, int x0, int y0, int z0, int x1, int y1, int z1) {
+        for (int x = x0 - 2; x <= x1 + 2; x++) {
+            for (int z = z0 - 2; z <= z1 + 2; z++) {
+                helper.setBlock(new BlockPos(x, -1, z), Blocks.GRASS_BLOCK);
+            }
+        }
         for (int x = x0; x <= x1; x++) {
             for (int y = y0; y <= y1; y++) {
                 for (int z = z0; z <= z1; z++) {
