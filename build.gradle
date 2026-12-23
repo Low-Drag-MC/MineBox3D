@@ -82,8 +82,8 @@ def formatFiles = (findProperty('formatFiles') ?: '').toString().tokenize(',')
 spotless {
     java {
         target(formatFiles ? formatFiles.findAll { it.endsWith('.java') } : ['common/src/*/java/**/*.java', '26.*/src/*/java/**/*.java'])
-        // the 1.21 branch's version, so that what is ported from it comes over as it is
-        palantirJavaFormat('2.57.0')
+        // runs on JDK 25 and formats as the 1.21 branch's 2.57.0, so that what is ported from it comes over as it is
+        palantirJavaFormat('2.74.0')
         trimTrailingWhitespace()
         endWithNewline()
     }
