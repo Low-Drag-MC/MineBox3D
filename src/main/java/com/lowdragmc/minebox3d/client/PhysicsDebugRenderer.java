@@ -50,6 +50,7 @@ public final class PhysicsDebugRenderer {
 
     public static boolean toggle() {
         enabled = !enabled;
+        terrainLines.clear();
         return enabled;
     }
 
