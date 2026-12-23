@@ -1,8 +1,8 @@
 name: Build
 
 # Every push and pull request builds the native library for each platform, tests it where it runs, and packs a jar for
-# each Minecraft version that carries all of them. Publishing to Maven is a manual run (Actions → Build → Run workflow →
-# publish, and the version).
+# each Minecraft version that carries all of them. A manual run (Actions → Build → Run workflow, on this branch) builds
+# all of them or the one picked, and publishes to Maven if told to.
 
 on:
   push:
@@ -10,6 +10,11 @@ on:
   pull_request:
   workflow_dispatch:
     inputs:
+      minecraft:
+        description: The Minecraft version to build
+        type: choice
+        options: [all, '26.1', '26.2', '26.3', '26.4']
+        default: all
       publish:
         description: Publish the jars to Maven
         type: boolean
@@ -195,7 +200,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        minecraft: ['26.1', '26.2', '26.3', '26.4']
+        minecraft: ${{ fromJSON((inputs.minecraft || 'all') == 'all' && '["26.1", "26.2", "26.3", "26.4"]' || format('["{0}"]', inputs.minecraft)) }}
     defaults:
       run:
         working-directory: ${{ matrix.minecraft }}
@@ -263,6 +268,7 @@ jobs:
           merge-multiple: true
       - name: Publish
         env:
+          MINECRAFT: ${{ inputs.minecraft }}
           VERSION: ${{ inputs.version }}
           MAVEN_USER: ${{ secrets.MAVEN_USER }}
           MAVEN_PASS: ${{ secrets.MAVEN_PASS }}
@@ -270,11 +276,14 @@ jobs:
           if ! [[ "$VERSION" =~ ^[0-9A-Za-z.+-]*$ ]]; then
             echo "::error::not a version: '$VERSION'"; exit 1
           fi
+          if [[ "$VERSION" == 26.* ]]; then
+            echo "::error::the version goes without Minecraft's: '$VERSION'"; exit 1
+          fi
           if [ -z "$MAVEN_USER" ] || [ -z "$MAVEN_PASS" ]; then
             echo "::error::the MAVEN_USER and MAVEN_PASS secrets are not set"; exit 1
           fi
-          for minecraft in 26.*/; do
-            minecraft=${minecraft%/}
+          if [ "$MINECRAFT" = all ]; then MINECRAFT=$(ls -d 26.*); fi
+          for minecraft in $MINECRAFT; do
             version=${VERSION:+$minecraft.$VERSION}
             version=${version:-$(grep -E '^mod_version=' $minecraft/gradle.properties | cut -d= -f2)}
             (cd $minecraft && ./gradlew publish "-Pminebox3d.natives=$GITHUB_WORKSPACE/natives" \
