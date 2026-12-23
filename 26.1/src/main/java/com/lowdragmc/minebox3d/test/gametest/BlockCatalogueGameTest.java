@@ -91,7 +91,10 @@ public final class BlockCatalogueGameTest {
             Blocks.DAYLIGHT_DETECTOR,
             Blocks.REPEATER,
             Blocks.BEEHIVE,
-            Blocks.RED_BED
+            Blocks.RED_BED,
+            Blocks.OAK_SHELF,
+            Blocks.DRIED_GHAST,
+            Blocks.COPPER_GOLEM_STATUE
         }) {
             states.add(block.defaultBlockState());
         }

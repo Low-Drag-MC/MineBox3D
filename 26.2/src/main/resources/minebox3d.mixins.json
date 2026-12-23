@@ -1,0 +1,21 @@
+{
+  "required": true,
+  "minVersion": "0.8",
+  "package": "com.lowdragmc.minebox3d.mixin",
+  "compatibilityLevel": "JAVA_25",
+  "mixins": [
+    "EntityInvoker",
+    "EntityMixin",
+    "LevelChunkMixin",
+    "LivingEntityMixin",
+    "PlayerMixin",
+    "ServerGamePacketListenerImplMixin"
+  ],
+  "client": [
+    "client.ClientPacketListenerMixin",
+    "client.LocalPlayerMixin"
+  ],
+  "injectors": {
+    "defaultRequire": 1
+  }
+}
