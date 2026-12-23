@@ -26,6 +26,9 @@ import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.EntitySpawnReason;
 import net.minecraft.world.entity.EntityTypes;
 import net.minecraft.world.entity.decoration.ArmorStand;
+import net.minecraft.world.entity.item.ItemEntity;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.Items;
 import net.minecraft.world.level.GameType;
 import net.minecraft.world.phys.Vec3;
 import org.jetbrains.annotations.Nullable;
@@ -71,6 +74,7 @@ public class PlayerOnBodyScenario implements MPScenario {
             CRATE_C_X = "mb3.crate_c.x";
     private static final String FAR_DECK = "mb3_mp_far_deck";
     private static final String RIDER = "mb3_mp_rider";
+    private static final String ITEM = "mb3_mp_item";
     private static final double GROUND = -60;
     private static final double FAR_X = 300.5;
 
@@ -153,17 +157,21 @@ public class PlayerOnBodyScenario implements MPScenario {
 
     /** The armor stand riding the deck (named {@link #RIDER}). */
     private static Entity rider(ServerContext sc) {
-        Entity stand = riderOrNull(sc);
-        if (stand == null) {
-            throw new IllegalStateException("the stand is gone");
+        return called(sc, RIDER);
+    }
+
+    private static Entity called(ServerContext sc, String name) {
+        Entity entity = calledOrNull(sc, name);
+        if (entity == null) {
+            throw new IllegalStateException(name + " is gone");
         }
-        return stand;
+        return entity;
     }
 
     @Nullable
-    private static Entity riderOrNull(ServerContext sc) {
+    private static Entity calledOrNull(ServerContext sc, String name) {
         for (Entity entity : sc.server().overworld().getAllEntities()) {
-            if (entity.hasCustomName() && RIDER.equals(entity.getCustomName().getString())) {
+            if (entity.hasCustomName() && name.equals(entity.getCustomName().getString())) {
                 return entity;
             }
         }
@@ -214,12 +222,20 @@ public class PlayerOnBodyScenario implements MPScenario {
                             stand.snapTo(4.5, GROUND + 3, 1.5);
                             stand.setCustomName(Component.literal(RIDER));
                             sc.server().overworld().addFreshEntity(stand);
+                            // what both sides move themselves
+                            ItemEntity item = new ItemEntity(
+                                    sc.server().overworld(), 4.5, GROUND + 3, -0.5, new ItemStack(Items.DIAMOND));
+                            item.setDeltaMovement(Vec3.ZERO);
+                            item.setNeverPickUp();
+                            item.setCustomName(Component.literal(ITEM));
+                            sc.server().overworld().addFreshEntity(item);
                         })
                 .client("A", "A lands on the deck's replica", b -> b.waitUntil("standing on it", ctx -> standsOn(DECK)))
                 .serverWaitUntil(
-                        "the server has A standing on its deck, where A's client says; and the stand",
+                        "the server has A standing on its deck, where A's client says; and the stand and the item",
                         sc -> EntityBases.baseOf(sc.player("A")) == named(sc, DECK)
-                                && EntityBases.baseOf(rider(sc)) == named(sc, DECK))
+                                && EntityBases.baseOf(rider(sc)) == named(sc, DECK)
+                                && EntityBases.baseOf(called(sc, ITEM)) == named(sc, DECK))
                 .fetch("a.x", "where A stands on the server's deck", Double.class, sc -> offset(
                                 sc.player("A"), body(sc, DECK))
                         .x)
@@ -229,6 +245,12 @@ public class PlayerOnBodyScenario implements MPScenario {
                 .fetch("stand.x", "where the stand stands on it", Double.class, sc -> offset(rider(sc), body(sc, DECK))
                         .x)
                 .fetch("stand.z", "where the stand stands on it", Double.class, sc -> offset(rider(sc), body(sc, DECK))
+                        .z)
+                .fetch("item.x", "where the item lies on it", Double.class, sc -> offset(
+                                called(sc, ITEM), body(sc, DECK))
+                        .x)
+                .fetch("item.z", "where the item lies on it", Double.class, sc -> offset(
+                                called(sc, ITEM), body(sc, DECK))
                         .z)
                 .serverSettle(5)
                 // standing still, A's client says where it is once a second: every tick between is the server's own
@@ -281,6 +303,13 @@ public class PlayerOnBodyScenario implements MPScenario {
                                     stand.x - (double) ctx.get("stand.x"), stand.z - (double) ctx.get("stand.z"));
                             ctx.check(
                                     "the stand where the server has it on the deck, as B sees it",
+                                    off < 0.1,
+                                    "< 0.1",
+                                    off);
+                            Vec3 item = offset(MpClient.named(ITEM), MpClient.replica(DECK));
+                            off = Math.hypot(item.x - (double) ctx.get("item.x"), item.z - (double) ctx.get("item.z"));
+                            ctx.check(
+                                    "the item where the server has it on the deck, as B sees it",
                                     off < 0.1,
                                     "< 0.1",
                                     off);
@@ -601,9 +630,11 @@ public class PlayerOnBodyScenario implements MPScenario {
                             body.destroy();
                         }
                     }
-                    Entity stand = riderOrNull(sc);
-                    if (stand != null) {
-                        stand.discard();
+                    for (String name : List.of(RIDER, ITEM)) {
+                        Entity entity = calledOrNull(sc, name);
+                        if (entity != null) {
+                            entity.discard();
+                        }
                     }
                     sc.player("A").setGameMode(GameType.CREATIVE);
                 });
